@@ -55,7 +55,7 @@ cargo build --release -p xime-infer
 - CUDA flavor 的**运行期依赖**（cudart / cuBLAS）要随安装包分发；与 CPU flavor
   不能共用同一份产物。
 - 本仓库的 CPU 与 Metal 在 Apple M1 上验证；**CUDA 路径已在 Linux + RTX 4060 Ti
-  （CUDA 13.4 / cudarc 0.19）上编译并跑过真实权重**，输出 token 与 CPU 逐位相同。
+  （CUDA 13.4 与 13.5 / cudarc 0.19）上编译并跑过真实权重**，输出 token 与 CPU 逐位相同。
   CUDA 机器上自检：
 
   ```bash
@@ -63,6 +63,19 @@ cargo build --release -p xime-infer
     cargo test --release -p xime-infer --features cuda \
       --test asr_parity -- --ignored --test-threads=1
   ```
+
+- **cudarc 的 toolkit 白名单**：cudarc 0.19.10 的 `build.rs` 只认到 CUDA 13.4，装的是
+  13.5+ 时会在构建脚本里直接 panic（`Unsupported cuda toolkit version`）。按最高白名单
+  版本生成绑定即可，链接的仍是系统里更新的运行库（同一 major 的 ABI 向后兼容）：
+
+  ```bash
+  # CUDA 13.5：按 13.4 的绑定编译（格式是 major*1000 + minor*10）
+  CUDARC_CUDA_VERSION=13040 cargo build --release -p xime-infer --features cuda
+  ```
+
+  已在 CUDA 13.5 + RTX 4060 Ti 上验证：whisper-small 编码 32 ms / 解码 113 ms，
+  文本与 CPU 逐字相同。宿主的 `dev-install.sh` / `packaging/build-deb.sh` 会自动做
+  这个版本映射（取 ≤ 本机版本的最高白名单版本）。
 
 ### 打包两个 flavor（纯 CPU / GPU）
 
