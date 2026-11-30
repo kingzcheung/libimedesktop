@@ -113,6 +113,17 @@ pub fn store_page_index() -> Option<usize> {
         .position(|(_, title)| *title == "扩展商店")
 }
 
+/// 「输入方案」页在侧栏里的扁平下标。
+///
+/// 进页要重扫方案列表：设置程序长驻，方案列表只在启动时装载一次，安装/卸载/
+/// 导入触发的后台重扫一旦被漏掉（扫描线程正好在跑、或那次请求被丢弃），页面
+/// 就会一直停在旧列表上，只有重启设置程序才恢复。进页重扫是最后一道兜底。
+pub fn input_schema_page_index() -> Option<usize> {
+    sidebar_items()
+        .iter()
+        .position(|(_, title)| *title == "输入方案")
+}
+
 /// 「设备关联」页在侧栏里的扁平下标（没编进这个页面时 None）。
 ///
 /// 同 [`voice_page_index`]：按标题反查，不写死数字——侧栏分组顺序会变，

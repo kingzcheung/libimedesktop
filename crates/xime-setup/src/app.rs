@@ -155,12 +155,22 @@ pub fn update(state: &mut SettingsApp, message: Message) -> Task<Message> {
                 state.settings.clip_history.reload();
                 state.settings.quick_send.reload();
             }
+            // 输入方案页：进页重扫一次方案列表。
+            //
+            // 列表事实源是 rime 目录里的 `*.schema.yaml`，平时只有安装/卸载/导入
+            // 完成时才异步重扫。只要那次重扫被漏掉，用户切走再切回来看到的还是
+            // 旧列表——「导入完了却没有新方案」就是这么来的。进页重扫把这条路
+            // 补上，代价是一次目录读 + 注册表解析，且与后台重扫合并（同一刻
+            // 只有一轮在跑）。
+            if crate::pages::input_schema_page_index() == Some(i) {
+                state.settings.refresh_schemas_async();
+            }
         }
         Message::SchemaTab(i) => {
             state.settings.input_schema.current_tab = i;
             // 进「方案词表」tab 时为当前选中方案读一次词表。
             #[cfg(any(windows, feature = "dict-page"))]
-            if i == 2 {
+            if i == crate::pages::input_schema::DICT_TAB_INDEX {
                 state.settings.schema_dict_ensure();
             }
         }
@@ -170,7 +180,9 @@ pub fn update(state: &mut SettingsApp, message: Message) -> Task<Message> {
             state.settings.load_schema_config();
             // 停在「方案词表」tab 时换方案 → 立即为新方案读词表。
             #[cfg(any(windows, feature = "dict-page"))]
-            if state.settings.input_schema.current_tab == 2 {
+            if state.settings.input_schema.current_tab
+                == crate::pages::input_schema::DICT_TAB_INDEX
+            {
                 state.settings.schema_dict_ensure();
             }
             // save_schema 返回要展示的提示语：已部署→「已切换」；没产物→后台部署中。

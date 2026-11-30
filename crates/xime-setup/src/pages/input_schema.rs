@@ -37,22 +37,37 @@ pub fn view<'a>(settings: &'a SettingsState, colors: &'a ThemeColors) -> Element
         .padding(20)
         .width(Length::Fill);
 
-    content = content.push(if tab == 0 {
-        installed_tab(settings, colors)
-    } else if tab == 1 {
-        downloads_tab(
+    // tab 下标：0 已安装 / 1 已下载 / 2 已导入 / DICT_TAB_INDEX 方案词表。
+    content = content.push(match tab {
+        1 => downloads_tab(
             &installed_ids,
             busy_id,
             any_busy,
             settings.market_schema.install_message.as_deref(),
             colors,
-        )
-    } else {
-        schema_dict_tab(settings, colors)
+        ),
+        2 => imports_tab(
+            &installed_ids,
+            busy_id,
+            any_busy,
+            settings.market_schema.install_message.as_deref(),
+            colors,
+        ),
+        #[cfg(any(windows, feature = "dict-page"))]
+        DICT_TAB_INDEX => schema_dict_tab(settings, colors),
+        _ => installed_tab(settings, colors),
     });
 
     content.into()
 }
+
+/// 「方案词表」tab 的下标。
+///
+/// 只在启用词典机制时存在，且排在「已导入」之后——写在这一个常量里，别处
+/// （`app.rs` 换 tab 的处理）按它判断，免得再出现「加了一个 tab、读词表的逻辑
+/// 落到别的页上」这种静默错位。
+#[cfg(any(windows, feature = "dict-page"))]
+pub const DICT_TAB_INDEX: usize = 3;
 
 /// 按钮展示态：标签 + 是否可点 + 是否危险色（卸载类）。
 ///
@@ -280,9 +295,9 @@ pub fn import_dialog<'a>(
 fn schema_tab_bar<'a>(active: usize, colors: &'a ThemeColors) -> Element<'a, Message> {
     // 「方案词表」tab 仅在启用词典机制时存在（Windows 恒开；Linux 走 dict-page）。
     #[cfg(any(windows, feature = "dict-page"))]
-    let labels = ["已安装", "已下载", "方案词表"];
+    let labels = ["已安装", "已下载", "已导入", "方案词表"];
     #[cfg(not(any(windows, feature = "dict-page")))]
-    let labels = ["已安装", "已下载"];
+    let labels = ["已安装", "已下载", "已导入"];
     crate::components::widgets::tab_bar(&labels, active, colors, Message::SchemaTab)
 }
 
@@ -337,9 +352,16 @@ fn installed_tab<'a>(settings: &'a SettingsState, colors: &'a ThemeColors) -> El
     }
     groups.sort_by_key(|g| group_order(&g.0));
 
+    // 本地导入的包：分组标题上标「本地导入」，并优先用它自己的显示名。
+    let imports = crate::state::imported_schema_packages();
+
     let mut list = column![].spacing(6).width(Length::Fill);
     for (pkg, indexes) in &groups {
-        list = list.push(group_header(pkg, indexes.len(), colors));
+        let provenance = imports
+            .iter()
+            .find(|(id, _)| crate::state::package_id_eq(id, pkg))
+            .map(|(_, p)| p);
+        list = list.push(group_header(pkg, indexes.len(), provenance, colors));
         for i in indexes {
             let Some(schema) = schemas.get(*i) else {
                 continue;
@@ -394,11 +416,19 @@ fn group_order(package_id: &str) -> (u8, String) {
     }
 }
 
-/// 方案包分组标题（来源标注：内置方案包 / <包 id>）。
-fn group_header<'a>(package_id: &str, count: usize, colors: ThemeColors) -> Element<'a, Message> {
+/// 方案包分组标题（来源标注：内置方案包 / 本地 / 本地导入 / <包 id>）。
+fn group_header<'a>(
+    package_id: &str,
+    count: usize,
+    imported: Option<&crate::state::ImportProvenance>,
+    colors: ThemeColors,
+) -> Element<'a, Message> {
     let is_builtin = package_id == BUILTIN_PACKAGE_ID;
     let is_local = package_id == xime_config::schema_manifest::LOCAL_PACKAGE_ID;
-    let label = xime_config::schema_manifest::package_label(package_id);
+    // 导入的包优先用它自己的名字（用户填的方案名称），其次才是包 id。
+    let label = imported
+        .map(|p| p.name.clone())
+        .unwrap_or_else(|| xime_config::schema_manifest::package_label(package_id));
     let mut head = row![
         text(label)
             .size(13)
@@ -409,6 +439,8 @@ fn group_header<'a>(package_id: &str, count: usize, colors: ThemeColors) -> Elem
                 "内置"
             } else if is_local {
                 "本地"
+            } else if imported.is_some() {
+                "本地导入"
             } else {
                 "第三方"
             },
@@ -615,14 +647,20 @@ fn downloads_tab<'a>(
     install_message: Option<&str>,
     colors: &'a ThemeColors,
 ) -> Element<'a, Message> {
-    let pkg_ids = scan_market_dir();
+    // 本地导入的包在「已导入」页单列：同一个目录里混着「商店下载」和「自己拖进来
+    // 的 zip」，只靠包 id 分不出来，两个列表重复出现同一个包也会让人困惑。
+    let imported = crate::state::imported_schema_ids();
+    let pkg_ids: Vec<String> = scan_market_dir()
+        .into_iter()
+        .filter(|id| !imported.iter().any(|imp| crate::state::package_id_eq(imp, id)))
+        .collect();
 
     if pkg_ids.is_empty() {
         return column![
             text("暂无已下载的方案包")
                 .size(14)
                 .color(colors.foreground_muted),
-            text("请前往「扩展商店」下载")
+            text("请前往「扩展商店」下载；本地文件用右上角「导入方案」，导入后到「已导入」查看")
                 .size(14)
                 .color(colors.foreground_muted),
         ]
@@ -737,6 +775,176 @@ fn package_card<'a>(
     .width(Length::Fill)
     .style(move |_| card_style(&colors))
     .into()
+}
+
+/// 「已导入」tab：本地文件 / URL 导入的方案包。
+///
+/// 导入的包和商店下载的包在磁盘上是同一种东西（`market/<包 id>/` 下一个压缩包），
+/// 早前只有「已下载」一个列表，导入完就只剩一行包 id——用户找不到「我导进来的
+/// 那个」，也看不出它到底装没装上。这里按来源标记单列，显示来源、导入时间与
+/// 安装状态；安装/卸载/删除用的还是同一套消息，行为与已下载页完全一致。
+fn imports_tab<'a>(
+    installed_ids: &[String],
+    busy_id: Option<&str>,
+    any_busy: bool,
+    install_message: Option<&str>,
+    colors: &'a ThemeColors,
+) -> Element<'a, Message> {
+    let imports = crate::state::imported_schema_packages();
+
+    if imports.is_empty() {
+        return column![
+            text("还没有导入过方案包")
+                .size(14)
+                .color(colors.foreground_muted),
+            text("点右上角「导入方案」，选本地 .zip / .tar.gz，或填一个下载地址")
+                .size(14)
+                .color(colors.foreground_muted),
+        ]
+        .spacing(8)
+        .align_x(Alignment::Center)
+        .width(Length::Fill)
+        .padding(48)
+        .into();
+    }
+
+    let mut list = column![].spacing(8).width(Length::Fill);
+    for (id, provenance) in &imports {
+        let installed = installed_ids
+            .iter()
+            .any(|x| crate::state::package_id_eq(x, id));
+        // 本机已有其他方案包 → 安装需先经冲突确认（方案隔离）。
+        let needs_isolation = !installed && !installed_ids.is_empty();
+        let busy_self = busy_id == Some(id.as_str());
+        list = list.push(import_card(
+            id,
+            provenance,
+            installed,
+            needs_isolation,
+            busy_self,
+            any_busy,
+            colors,
+        ));
+    }
+    if let Some(msg) = install_message {
+        list = list.push(text(msg.to_string()).size(13).color(colors.error));
+    }
+    list.into()
+}
+
+/// 单个导入包卡片：名字 / 来源 / 导入时间 + 安装、删除。
+fn import_card<'a>(
+    pkg_id: &str,
+    provenance: &crate::state::ImportProvenance,
+    installed: bool,
+    needs_isolation: bool,
+    busy_self: bool,
+    any_busy: bool,
+    colors: &'a ThemeColors,
+) -> Element<'a, Message> {
+    let colors = *colors;
+    let sid = pkg_id.to_string();
+    let action = action_button(
+        if installed { "卸载" } else { "安装" },
+        if installed {
+            "卸载中…"
+        } else {
+            "安装中…"
+        },
+        installed,
+        busy_self,
+        any_busy,
+    );
+    let action_widget: Element<'a, Message> = if action.enabled {
+        if action.danger {
+            button_danger(action.label, &colors, Message::UninstallSchema(sid.clone())).into()
+        } else {
+            button_primary(action.label, &colors, Message::InstallSchema(sid.clone())).into()
+        }
+    } else {
+        button_disabled(action.label, &colors)
+    };
+    let delete_widget: Element<'a, Message> = if installed {
+        button_disabled("先卸载", &colors)
+    } else if busy_self || any_busy {
+        button_disabled("删除", &colors)
+    } else {
+        button_danger("删除", &colors, Message::DeleteSchema(sid.clone())).into()
+    };
+
+    let title = if provenance.name == pkg_id {
+        pkg_id.to_string()
+    } else {
+        format!("{}（{}）", provenance.name, pkg_id)
+    };
+    let source = if provenance.kind == "url" {
+        format!("来源：{}", provenance.source)
+    } else {
+        format!("来源文件：{}", provenance.source)
+    };
+    let state_line = if busy_self {
+        if installed {
+            "正在卸载：删除该方案包的文件与部署缓存…"
+        } else {
+            "正在安装：解压方案包并全量部署（词典较多时需要一会儿）…"
+        }
+    } else if installed {
+        "已安装至输入法"
+    } else if needs_isolation {
+        "已导入，未安装（安装前会提示先卸载本机已有方案包）"
+    } else {
+        "已导入，未安装"
+    };
+
+    container(
+        row![
+            column![
+                row![
+                    text(title).size(14).color(colors.foreground),
+                    badge("本地导入", colors.foreground_muted, colors.surface_variant),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+                text(source).size(12).color(colors.foreground_muted),
+                text(format!(
+                    "导入于 {} · {}",
+                    relative_time(provenance.imported_at),
+                    state_line
+                ))
+                .size(13)
+                .color(colors.foreground_muted),
+            ]
+            .spacing(2)
+            .width(Length::Fill),
+            action_widget,
+            delete_widget,
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .width(Length::Fill)
+        .padding(12),
+    )
+    .width(Length::Fill)
+    .style(move |_| card_style(&colors))
+    .into()
+}
+
+/// 相对时间（不引日期库：导入时间只需要「多久以前」这一个信息）。
+fn relative_time(secs: i64) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let delta = (now - secs).max(0);
+    if delta < 60 {
+        "刚刚".to_string()
+    } else if delta < 3600 {
+        format!("{} 分钟前", delta / 60)
+    } else if delta < 86_400 {
+        format!("{} 小时前", delta / 3600)
+    } else {
+        format!("{} 天前", delta / 86_400)
+    }
 }
 
 /// 扫描本地市场缓存目录中的已下载方案包（与商店共用同一判定）。

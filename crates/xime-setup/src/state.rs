@@ -51,6 +51,12 @@ struct SchemaSnapshot {
 
 static SCHEMA_SNAPSHOT: OnceLock<Mutex<Option<SchemaSnapshot>>> = OnceLock::new();
 static SCHEMA_RELOADING: AtomicBool = AtomicBool::new(false);
+/// 扫描期间又来了新的刷新请求（安装/卸载/导入/进页都可能提）。
+///
+/// 早前用 `SCHEMA_RELOADING.swap(true)` 直接把后来的请求丢掉：安装完成时若
+/// 正好有一次早先发起的扫描在跑（它的快照是**文件还没落地**时拍的），新请求
+/// 被吞掉、旧快照盖回界面，表现就是「导入完了，输入方案页不刷新」。
+static SCHEMA_RELOAD_PENDING: AtomicBool = AtomicBool::new(false);
 
 fn schema_snapshot() -> &'static Mutex<Option<SchemaSnapshot>> {
     SCHEMA_SNAPSHOT.get_or_init(|| Mutex::new(None))
@@ -1334,6 +1340,16 @@ impl SettingsState {
         self.apply_schema_snapshot(load_schema_snapshot());
     }
 
+    /// 请求一次异步重扫（进「输入方案」页时用）。
+    ///
+    /// 安装/卸载/导入都会提一次重扫，但设置程序是长驻单实例：任何一次请求被
+    /// 漏掉（扫描线程正好在跑、或旧实现把并发请求直接丢弃），页面就会一直停在
+    /// 旧列表上，只有重启设置程序才恢复。进页重扫是兜底——用户去看列表这件事
+    /// 本身，就是在问「现在到底是什么状态」。
+    pub fn refresh_schemas_async(&mut self) {
+        start_schema_reload_async();
+    }
+
     fn apply_schema_snapshot(&mut self, snapshot: SchemaSnapshot) {
         self.input_schema.available_schemas = snapshot.schemas;
         // 「当前方案」是**下标**，而列表按显示名排序（Emoji 这类 ASCII 名永远排最前）。
@@ -1747,6 +1763,11 @@ impl SettingsState {
                 self.market_schema.install_message_since = Some(std::time::Instant::now());
             }
             MarketTaskResult::Error(notice) => {
+                // 失败也要重扫：安装/卸载是写盘中途失败的（文件已拷进去、
+                // 注册表已登记，部署那一步才报错），页面不重扫就永远停在这一刻
+                // 之前的列表上——用户只看到一句「导入失败」，完全不知道目录里
+                // 已经多了什么、下一步该清理哪个包。
+                start_schema_reload_async();
                 notify_deploy_toast(notice.title, &notice.body);
                 self.market_schema.install_message = Some(notice.body);
                 self.market_schema.install_message_since = Some(std::time::Instant::now());
@@ -2870,6 +2891,79 @@ fn scan_downloaded_schema_ids(dir: &std::path::Path) -> Vec<String> {
     ids
 }
 
+/// 本地导入方案的来源标记（`market/<包 id>/.import.json`）。
+///
+/// 导入和商店下载都落在 `market/` 下、都是「带压缩包的目录」，光看目录分不出
+/// 哪个是用户自己拖进来的。这个标记把来源留在包旁边：界面能单列「已导入」，
+/// 删除/卸载时随目录一起消失，不需要另建登记表。
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ImportProvenance {
+    /// 导入时填/推导出的显示名（可能与包 id 不同）。
+    pub name: String,
+    /// `file` = 本地文件，`url` = 远程地址。
+    pub kind: String,
+    /// 原始路径或 URL（只用于展示「从哪来的」）。
+    pub source: String,
+    /// 导入时间（Unix 秒）。
+    pub imported_at: i64,
+}
+
+/// 来源标记的文件名。以 `.` 开头：扫描压缩包时天然跳过它。
+const IMPORT_MARKER: &str = ".import.json";
+
+fn import_marker_path(pkg_dir: &std::path::Path) -> std::path::PathBuf {
+    pkg_dir.join(IMPORT_MARKER)
+}
+
+fn write_import_marker(pkg_dir: &std::path::Path, provenance: &ImportProvenance) {
+    match serde_json::to_vec_pretty(provenance) {
+        Ok(body) => {
+            // 写失败不致命：包照样能装，只是「已导入」页少一条来源。
+            let _ = std::fs::write(import_marker_path(pkg_dir), body);
+        }
+        Err(e) => tracing::warn!("导入来源标记序列化失败: {e}"),
+    }
+}
+
+/// 读某个已下载包目录里的导入标记（商店下载的包没有这个文件）。
+pub fn read_import_provenance(pkg_dir: &std::path::Path) -> Option<ImportProvenance> {
+    let body = std::fs::read(import_marker_path(pkg_dir)).ok()?;
+    serde_json::from_slice(&body).ok()
+}
+
+/// 已导入的方案包：`(规范 id, 来源)`，按导入时间倒序（最近导入的在前）。
+pub fn imported_schema_packages() -> Vec<(String, ImportProvenance)> {
+    scan_imported_schema_packages(&market_dir())
+}
+
+fn scan_imported_schema_packages(dir: &std::path::Path) -> Vec<(String, ImportProvenance)> {
+    if !dir.exists() {
+        return Vec::new();
+    }
+    let mut found = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with('.') || name == BUILTIN_PACKAGE_ID || !entry.path().is_dir() {
+                continue;
+            }
+            if let Some(provenance) = read_import_provenance(&entry.path()) {
+                found.push((canonical_schema_id(&name), provenance));
+            }
+        }
+    }
+    found.sort_by(|a, b| b.1.imported_at.cmp(&a.1.imported_at));
+    found
+}
+
+/// 已导入（本地文件 / URL）的包 id。已下载页据此把导入包单独归类。
+pub fn imported_schema_ids() -> Vec<String> {
+    imported_schema_packages()
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect()
+}
+
 /// 扫描目录下的子目录名（跳过隐藏项），作为已下载/已缓存列表。
 fn scan_dir_ids(dir: &std::path::Path) -> Vec<String> {
     if !dir.exists() {
@@ -3051,6 +3145,24 @@ fn prepare_import(path: &str, url: &str, id: &str) -> Result<String, String> {
         let _ = std::fs::remove_dir_all(&dest_dir);
         return Err(e);
     }
+    // 记下来源：导入与商店下载在磁盘上是同一种东西，只有这个标记能区分，
+    // 「已导入」页与已安装页的「本地导入」徽标都靠它。
+    write_import_marker(
+        &dest_dir,
+        &ImportProvenance {
+            name: id.to_string(),
+            kind: if path.is_empty() { "url" } else { "file" }.to_string(),
+            source: if path.is_empty() {
+                url.to_string()
+            } else {
+                path.to_string()
+            },
+            imported_at: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0),
+        },
+    );
     Ok(id.to_string())
 }
 
@@ -3162,19 +3274,49 @@ fn load_schema_snapshot() -> SchemaSnapshot {
     }
 }
 
-/// 安装/卸载/还原完成后：后台重扫，UI 下一次 `poll_schema_reload` 一次性替换。
+/// 安装/卸载/还原/导入完成、或进入输入方案页时：后台重扫，UI 下一次
+/// `poll_schema_reload` 一次性替换。
+///
+/// 同一刻可能有多个来源提刷新（安装完成 + 页面重进 + 部署完成），所以这里
+/// **合并而不是丢弃**：扫描期间再来的请求置 pending，这一轮扫完若发现 pending
+/// 就再扫一遍，用文件的最新状态收尾。
 fn start_schema_reload_async() {
+    SCHEMA_RELOAD_PENDING.store(true, Ordering::Release);
+    // 已有扫描线程在跑：它会看到 pending 并再扫一轮。
     if SCHEMA_RELOADING.swap(true, Ordering::AcqRel) {
         return;
     }
     std::thread::spawn(|| {
-        let snapshot = load_schema_snapshot();
-        match schema_snapshot().lock() {
-            Ok(mut slot) => *slot = Some(snapshot),
-            Err(poisoned) => *poisoned.into_inner() = Some(snapshot),
+        // 线程若 panic（读盘/解析的极端情况），没有这层守卫会把 SCHEMA_RELOADING
+        // 永久留在 true——此后所有刷新静默失效，只能重启设置程序。
+        let _guard = ReloadGuard;
+        loop {
+            SCHEMA_RELOAD_PENDING.store(false, Ordering::Release);
+            let snapshot = load_schema_snapshot();
+            match schema_snapshot().lock() {
+                Ok(mut slot) => *slot = Some(snapshot),
+                Err(poisoned) => *poisoned.into_inner() = Some(snapshot),
+            }
+            if !SCHEMA_RELOAD_PENDING.load(Ordering::Acquire) {
+                break;
+            }
         }
-        SCHEMA_RELOADING.store(false, Ordering::Release);
     });
+}
+
+/// 扫描线程的退出守卫：无论正常结束还是 panic，都把「正在扫描」放开。
+///
+/// 放开前再看一眼 pending——否则「检查完 pending → 置 false」之间到的请求
+/// 既没被这一轮扫到、也没人接手，同样丢一次刷新。
+struct ReloadGuard;
+
+impl Drop for ReloadGuard {
+    fn drop(&mut self) {
+        SCHEMA_RELOADING.store(false, Ordering::Release);
+        if SCHEMA_RELOAD_PENDING.swap(false, Ordering::AcqRel) {
+            start_schema_reload_async();
+        }
+    }
 }
 
 /// 模型下载目录：~/.config/xime/models/<id>/。
@@ -9122,6 +9264,126 @@ schemas:
             restored_default_schema_id(&["symbols.yaml".to_string()]),
             None
         );
+    }
+
+    /// 导入来源标记：往返一致；没有标记的目录不算导入；按导入时间倒序。
+    ///
+    /// 这一条撑着「已导入」页与已安装页的「本地导入」徽标——标记写坏或读不出，
+    /// 导入的包就又混回「已下载」里，用户找不到自己刚导进来的东西。
+    #[test]
+    fn import_marker_roundtrip_and_scan_order() {
+        let dir = std::env::temp_dir().join(format!("xime_import_scan_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let older = dir.join("pkg_older");
+        let newer = dir.join("pkg_newer");
+        let store = dir.join("pkg_store");
+        for d in [&older, &newer, &store, &dir.join(".hidden")] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        // 商店下载的包：目录里只有压缩包，没有来源标记。
+        std::fs::write(store.join("pkg.zip"), b"zip").unwrap();
+
+        write_import_marker(
+            &older,
+            &ImportProvenance {
+                name: "旧方案".to_string(),
+                kind: "file".to_string(),
+                source: "/tmp/old.zip".to_string(),
+                imported_at: 100,
+            },
+        );
+        write_import_marker(
+            &newer,
+            &ImportProvenance {
+                name: "新方案".to_string(),
+                kind: "url".to_string(),
+                source: "https://example.com/new.zip".to_string(),
+                imported_at: 200,
+            },
+        );
+
+        let read = read_import_provenance(&older).unwrap();
+        assert_eq!(read.name, "旧方案");
+        assert_eq!(read.kind, "file");
+        assert!(read_import_provenance(&store).is_none(), "商店包不该有来源");
+
+        let scanned = scan_imported_schema_packages(&dir);
+        let ids: Vec<&str> = scanned.iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(ids, ["pkg_newer", "pkg_older"], "最近导入的排前面");
+        assert_eq!(scanned[0].1.source, "https://example.com/new.zip");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 端到端：把一个真实方案包导入沙箱，验证「已导入」「已安装」两个数据源都刷新。
+    ///
+    /// 标 `#[ignore]`：会在临时目录里真实解压并调 librime 部署（`deploy_all`），
+    /// 要几秒，且要求 `DYLD_LIBRARY_PATH` 指向 librime。手动跑：
+    ///   `DYLD_LIBRARY_PATH=<librime>/lib cargo test -p xime-setup-lib --lib \
+    ///      import_package_end_to_end -- --ignored --test-threads=1`
+    ///
+    /// 它守的是用户看到的那两件事：导入完输入方案页要出现新方案、「已导入」页要
+    /// 有这一条。两处都读盘，所以只测磁盘到快照这条链，不测 iced 渲染。
+    #[test]
+    #[ignore = "真实解压 + librime 部署，手动跑"]
+    fn import_package_end_to_end() {
+        use std::io::Write as _;
+
+        let root = std::env::temp_dir().join(format!("xime_import_e2e_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let user_dir = root.join("Library/Application Support/XimeYi/rime");
+        std::fs::create_dir_all(&user_dir).unwrap();
+        // librime 至少要有 default.yaml，部署线程才起得来。
+        std::fs::write(
+            user_dir.join("default.yaml"),
+            "config_version: \"1.0\"\nschema_list:\n  - schema: demo_wb\n",
+        )
+        .unwrap();
+        // 这个测试是进程里唯一的注入者：其他测试都显式传目录，不依赖全局路径。
+        xime_config::set_rime_paths(xime_config::RimePaths {
+            shared_data_dir: user_dir.clone(),
+            user_data_dir: user_dir.clone(),
+        })
+        .unwrap();
+
+        let pkg = root.join("demo_wb.zip");
+        {
+            // 最小可部署方案：一个码表翻译器 + 一份两词的码表。
+            let schema = "schema:\n  schema_id: demo_wb\n  name: 演示五笔\n\
+                          engine:\n  translators:\n    - table_translator\n\
+                          speller:\n  alphabet: \"abcdefghijklmnopqrstuvwxyz\"\n\
+                          translator:\n  dictionary: demo_wb\n";
+            let dict = "---\nname: demo_wb\nversion: \"1.0\"\nsort: by_weight\n\
+                        columns:\n  - text\n  - code\n  - weight\n...\n\n中\tkhk\t1\n";
+            let mut zip = zip::ZipWriter::new(std::fs::File::create(&pkg).unwrap());
+            let opts = zip::write::SimpleFileOptions::default();
+            zip.start_file("demo_wb.schema.yaml", opts).unwrap();
+            zip.write_all(schema.as_bytes()).unwrap();
+            zip.start_file("demo_wb.dict.yaml", opts).unwrap();
+            zip.write_all(dict.as_bytes()).unwrap();
+            zip.finish().unwrap();
+        }
+
+        let id = prepare_import(&pkg.to_string_lossy(), "", "demo_wb").expect("准备导入失败");
+        do_install(&id).expect("安装失败");
+
+        // 「已导入」页的数据源：来源标记读得回来。
+        let imported = imported_schema_packages();
+        assert!(
+            imported
+                .iter()
+                .any(|(pkg_id, p)| pkg_id == "demo_wb" && p.kind == "file"),
+            "已导入列表里没有这条：{imported:?}"
+        );
+        // 「已安装」页的数据源：重扫后新方案必须在列表里。
+        let snapshot = load_schema_snapshot();
+        assert!(
+            snapshot.schemas.iter().any(|s| s.schema_id == "demo_wb"),
+            "重扫后方案列表里没有 demo_wb：{:?}",
+            snapshot.schemas
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
 
