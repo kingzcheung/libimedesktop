@@ -3,6 +3,79 @@ use librime::{
     join_maintenance_thread, setup, start_maintenance, DeployResult, Session, Traits,
 };
 use std::path::{Path, PathBuf};
+use std::sync::{Once, OnceLock};
+
+/// 进程级初始化状态（librime 的 setup/initialize 每个进程只能做一次）。
+static INIT: Once = Once::new();
+static INIT_ERROR: OnceLock<String> = OnceLock::new();
+static USER_DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
+static SHARED_DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
+static DISTRIBUTION_NAME: OnceLock<String> = OnceLock::new();
+
+/// 初始化 librime 运行时（**进程级、幂等**）。
+///
+/// 三个宿主的使用姿势不同，这里统一成「先 init 一次，再按需建会话」：
+///
+/// - Windows：一个进程一个引擎，直接 `RimeEngine::new(..)`（内部会调本函数）；
+/// - macOS：IMK 每个输入上下文一个会话，先 `rime_init` 再 `new_session`；
+/// - Linux：同 macOS（若将来有前端）。
+///
+/// 重复调用直接返回 `Ok`：`setup` / `initialize` 不能被调用两次。
+pub fn rime_init(
+    shared_data_dir: &Path,
+    user_data_dir: &Path,
+    distribution_name: &str,
+) -> Result<(), RimeError> {
+    let mut result = Ok(());
+    INIT.call_once(|| {
+        result = do_init(shared_data_dir, user_data_dir, distribution_name);
+    });
+    if let Some(error) = INIT_ERROR.get() {
+        return Err(RimeError::InitFailed(error.clone()));
+    }
+    result
+}
+
+fn do_init(
+    shared_data_dir: &Path,
+    user_data_dir: &Path,
+    distribution_name: &str,
+) -> Result<(), RimeError> {
+    std::fs::create_dir_all(user_data_dir)
+        .map_err(|e| RimeError::InitFailed(format!("创建用户目录失败: {e}")))?;
+
+    let mut traits = Traits::new();
+    traits
+        .set_shared_data_dir(shared_data_dir.to_str().unwrap_or(""))
+        .set_user_data_dir(user_data_dir.to_str().unwrap_or(""))
+        .set_distribution_name(distribution_name)
+        .set_distribution_code_name(distribution_name)
+        .set_distribution_version("1.0")
+        .set_app_name("rime.xime")
+        .set_min_log_level(1);
+
+    setup(&mut traits);
+    if let Err(error) = initialize(&mut traits) {
+        let message = error.to_string();
+        let _ = INIT_ERROR.set(message.clone());
+        return Err(RimeError::InitFailed(message));
+    }
+
+    let _ = USER_DATA_DIR.set(user_data_dir.to_path_buf());
+    let _ = SHARED_DATA_DIR.set(shared_data_dir.to_path_buf());
+    let _ = DISTRIBUTION_NAME.set(distribution_name.to_string());
+
+    // 首次启动触发增量部署（构建 build/ 产物）；已经有产物时是空转。
+    if start_maintenance(false).is_ok() {
+        join_maintenance_thread();
+    }
+    Ok(())
+}
+
+/// 已初始化的用户数据目录（判断方案是否部署过时要用）。
+pub fn user_data_dir() -> Option<&'static Path> {
+    USER_DATA_DIR.get().map(PathBuf::as_path)
+}
 
 pub struct RimeEngine {
     session: Session,
@@ -19,38 +92,34 @@ unsafe impl Send for RimeEngine {}
 unsafe impl Sync for RimeEngine {}
 
 impl RimeEngine {
+    /// 初始化运行时并建立**默认会话**（Windows 端用法：一个进程一个引擎）。
+    ///
+    /// macOS 那种「每个输入上下文一个会话」的用法走 [`rime_init`] + [`Self::new_session`]。
     pub fn new(
         shared_data_dir: &Path,
         user_data_dir: &Path,
         distribution_name: &str,
     ) -> Result<Self, RimeError> {
-        let mut traits = Traits::new();
-        traits
-            .set_shared_data_dir(shared_data_dir.to_str().unwrap_or(""))
-            .set_user_data_dir(user_data_dir.to_str().unwrap_or(""))
-            .set_distribution_name(distribution_name)
-            .set_distribution_code_name(distribution_name)
-            .set_distribution_version("1.0")
-            .set_app_name("rime.xime")
-            .set_min_log_level(1);
+        rime_init(shared_data_dir, user_data_dir, distribution_name)?;
+        Self::new_session()
+    }
 
-        setup(&mut traits);
-        initialize(&mut traits).map_err(|e| RimeError::InitFailed(e.to_string()))?;
-
-        let need_maintenance = start_maintenance(false);
-        if need_maintenance.is_ok() {
-            join_maintenance_thread();
-        }
-
+    /// 在已初始化的运行时上新建一个会话。
+    ///
+    /// 必须先调用 [`rime_init`]（或 [`Self::new`]），否则返回
+    /// [`RimeError::InitFailed`]——librime 没 initialize 时 `create_session` 会崩。
+    pub fn new_session() -> Result<Self, RimeError> {
+        let user_data_dir = USER_DATA_DIR.get().ok_or_else(|| {
+            RimeError::InitFailed("rime 运行时尚未初始化，先调用 rime_init()".to_string())
+        })?;
         let session =
             create_session().map_err(|e| RimeError::SessionCreateFailed(e.to_string()))?;
-
         Ok(Self {
             session,
             initialized: true,
-            shared_data_dir: shared_data_dir.to_path_buf(),
-            user_data_dir: user_data_dir.to_path_buf(),
-            distribution_name: distribution_name.to_string(),
+            shared_data_dir: SHARED_DATA_DIR.get().cloned().unwrap_or_default(),
+            user_data_dir: user_data_dir.clone(),
+            distribution_name: DISTRIBUTION_NAME.get().cloned().unwrap_or_default(),
             selected_schema: None,
         })
     }
@@ -87,6 +156,57 @@ impl RimeEngine {
     pub fn get_commit(&self) -> Option<String> {
         self.session.commit().map(|c| c.text().to_string())
     }
+
+    // ---- 以下为 macOS/IMK 侧的别名与补充 API ----
+    //
+    // 两个宿主历史上有各自的命名（macOS 的 `commit_text`/`preedit`/`candidates`，
+    // Windows 的 `get_commit`/`get_composition`/`get_candidates`）。合并成一份实现
+    // 后两套名字都保留：Windows 端零改动，macOS 端也不必改调用点。
+
+    /// 需要上屏的已提交文本（`get_commit` 的别名）。
+    pub fn commit_text(&self) -> Option<String> {
+        self.get_commit()
+    }
+
+    /// 组合中的编码串（`get_input` 的别名）。
+    pub fn input(&self) -> Option<String> {
+        self.get_input()
+    }
+
+    /// 组合中的预显文本（IME 输入框里显示的那串）。
+    pub fn preedit(&self) -> Option<String> {
+        self.session
+            .context()
+            .and_then(|ctx| ctx.composition().preedit.map(|s: &str| s.to_string()))
+    }
+
+    /// 当前页候选（`get_candidates` 的别名）。
+    pub fn candidates(&self) -> CandidateList {
+        self.get_candidates()
+    }
+
+    /// 切换中英文（取反当前 ascii_mode）。
+    pub fn toggle_ascii_mode(&mut self) {
+        let _ = self.session.set_option("ascii_mode", !self.is_ascii_mode());
+    }
+
+    /// 当前方案 id（`get_current_schema` 的别名）。
+    pub fn current_schema(&self) -> Option<String> {
+        self.get_current_schema()
+    }
+
+    /// 当前方案显示名。
+    pub fn schema_name(&self) -> Option<String> {
+        self.session.status().ok().map(|s| s.schema_name().to_string())
+    }
+
+    /// 模拟按键序列（测试 / 调试用）。
+    pub fn simulate_key_sequence(&self, sequence: &str) -> Result<(), RimeError> {
+        self.session
+            .simulate_key_sequence(sequence)
+            .map_err(|e| RimeError::SimulateFailed(e.to_string()))
+    }
+
 
     pub fn get_composition(&self) -> Option<Composition> {
         self.session.context().map(|ctx| {
@@ -273,6 +393,12 @@ impl RimeEngine {
             .map(|s| s.schema_id().to_string())
     }
 
+    /// 完整重建：`finalize()` → 重新 `initialize()` → 部署 → 重建本会话。
+    ///
+    /// **注意：`finalize()` 会销毁整个 librime 实例，所有会话一起作废。**
+    /// 单会话宿主（Windows 的 daemon）用它没问题；多会话宿主（macOS/IMK 每个输入
+    /// 上下文一个会话）必须改用 [`Self::deploy`] / [`Self::full_deploy`]——那两者
+    /// 只重建当前会话，不会打断别的输入框。
     pub fn redeploy(&mut self) -> bool {
         self.initialized = false;
         finalize();
@@ -313,6 +439,11 @@ impl RimeEngine {
         // Deployment finalizes and reinitializes the Rime engine,
         // which invalidates the existing session. Create a new one.
         self.recreate_session()
+    }
+
+    /// 完整重新部署（macOS 侧沿用的名字，等价于 [`Self::deploy`]）。
+    pub fn full_deploy(&mut self) -> bool {
+        self.deploy()
     }
 
     /// 重建会话并恢复用户选中的方案（redeploy / deploy / with_user_dict_closed 共用）。
@@ -428,6 +559,18 @@ pub struct CandidateList {
     pub is_last_page: bool,
 }
 
+impl Default for CandidateList {
+    fn default() -> Self {
+        Self {
+            candidates: Vec::new(),
+            highlighted: 0,
+            page_no: 0,
+            // 没有候选时按「已是最后一页」处理：UI 据此隐藏翻页箭头。
+            is_last_page: true,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub enum RimeError {
     ApiNotFound,
@@ -435,6 +578,7 @@ pub enum RimeError {
     SessionCreateFailed(String),
     StatusError(String),
     LockFailed,
+    SimulateFailed(String),
 }
 
 impl std::fmt::Display for RimeError {
@@ -447,6 +591,7 @@ impl std::fmt::Display for RimeError {
             }
             RimeError::StatusError(msg) => write!(f, "Failed to get status: {}", msg),
             RimeError::LockFailed => write!(f, "Failed to acquire initialization lock"),
+            RimeError::SimulateFailed(msg) => write!(f, "Simulate key sequence failed: {}", msg),
         }
     }
 }
