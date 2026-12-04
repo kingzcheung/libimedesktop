@@ -517,7 +517,8 @@ impl SchemaManifest {
     }
 
     /// 清理 builtin 里已消失/已不可跟踪的声明（**不再**把无主文件认领成 builtin）。
-    /// 真实登记由 server 启动时的 `seed_builtin_from()` 完成。
+    /// 真实登记由宿主启动时的 `seed_builtin_from()` 完成；本函数只做「修剪」：
+    /// 把已经不在盘上的文件从 builtin 条目里摘掉，并重算 `local`。
     pub fn refresh_builtin_package(&self) -> Result<usize, String> {
         let mut registry = self.load_registry();
         let mut entry = registry.remove(BUILTIN_PACKAGE_ID).unwrap_or_default();

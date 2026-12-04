@@ -8094,8 +8094,10 @@ fn nonempty_packages(registry: &Registry) -> Vec<String> {
 /// 方案时先把内置那一套卸掉（进 `market/builtin/` 备份，「还原内置方案包」随时
 /// 可取回）。这与本文件里还原方向的原则一致：不允许「内置 + 第三方」混装。
 ///
-/// 本地方案（`local`）不算冲突方：它只是「用户自己放进 rime 目录、没登记来源」
-/// 的兜底记录，没有可卸载的包边界。
+/// `local`（没被任何包声明、但同样在 rime 目录里的文件）同样算冲突方：
+/// 它也是当前方案集的一部分。用户数据（`*.custom.yaml`、`*.userdb`、
+/// `installation.yaml`、`build/` 等）不受影响——`is_user_data_path()`
+/// 保证它们不进清单、卸载也不会删。
 ///
 /// 也供自动化验证脚本检查「冲突弹窗只列真正占用的方案包」（诊断入口）。
 pub fn schema_install_conflict(schema_id: &str) -> Result<SchemaInstallConflict, String> {
@@ -8106,9 +8108,17 @@ pub fn schema_install_conflict(schema_id: &str) -> Result<SchemaInstallConflict,
         manifest.refresh_builtin_package()?;
         registry = manifest.load_registry();
     }
+    // 内置方案包与「本地方案」都算冲突方：装第三方方案 = 替换整个方案集
+    // （对齐安卓 `SchemeFiles` 的「包内容换包时整体丢弃」）。`local` 里是没被
+    // 任何包声明、但同样属于当前方案集的文件（内置方案、用户手放的 yaml），
+    // 留着它们「已安装」页就永远有两个来源。
+    //
+    // 用户数据不受影响：`is_user_data_path()` 已经排除了 `*.custom.yaml`、
+    // `*.userdb`、`installation.yaml`、`build/`、`themes/`、`sync/` 等，这些
+    // 既不进清单也不会被卸载删掉。
     let packages: Vec<String> = nonempty_packages(&registry)
         .into_iter()
-        .filter(|pkg| pkg != LOCAL_PACKAGE_ID && !same_package_id(pkg, schema_id))
+        .filter(|pkg| !same_package_id(pkg, schema_id))
         .collect();
     Ok(SchemaInstallConflict {
         schema_id: schema_id.to_string(),
