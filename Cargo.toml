@@ -18,10 +18,9 @@ members = [
 #   - xime-infer（candle）编译较重且 GPU feature 与平台相关：排除，需要时
 #     `cargo test -p xime-infer`，macOS GPU 加 `--features metal`。
 #     语音识别已改为 candle 方案，原 xime-speech（sherpa-onnx）已移除。
-#   - xime-rime / xime-ipc：**Windows 端（XimeYao）专用**，macOS 与 ximed 都不使用。
-#     留在 members 里是为了 Windows 那边还能从 git 取到、也能 `cargo check -p`
-#     单独验；不放进 default-members，免得 macOS 日常构建/测试替 Windows 端背锅
-#     （它们引用的东西一变，这里就跟着红）。
+#   - xime-rime：**Windows 端（XimeYao）专用**，macOS 已改用同一份实现但通过 git
+#     依赖引入，不走 workspace 的默认构建。
+#     不放进 default-members，免得 macOS 日常构建/测试替 Windows 端背锅。
 default-members = [
     "crates/librime-sys2",
     "crates/librime",
