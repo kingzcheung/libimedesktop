@@ -1,6 +1,6 @@
 use crate::metadata::app_metadata;
 pub use librime::levers::SchemaInfo;
-use librime::{create_session, initialize, setup, Traits};
+use librime::{initialize, setup, Traits};
 use std::path::PathBuf;
 use std::sync::{Once, OnceLock};
 
@@ -126,9 +126,18 @@ pub fn init_rime_deployer() -> Result<(), String> {
             return;
         }
 
-        if let Ok(session) = create_session() {
-            drop(session);
-        }
+        // 这里**不要**再 `create_session()`。
+        //
+        // 原实现为了「预热」建了一个会话又立刻 drop。会话一建就会加载当前方案、
+        // 打开它的 `*.userdb`（LevelDB，独占 flock）。而设置程序启动时输入法
+        // 进程正占着同一个 LOCK，open 失败后那个半初始化的 LevelDB 句柄会活到
+        // 静态析构阶段——leveldb 的 `Env::Default()` 是进程级静态对象，析构更早，
+        // 于是退出时抛 `std::system_error: mutex lock failed: Invalid argument`
+        // 直接 abort（设置程序每次退出都留一份崩溃报告）。
+        //
+        // 实测：同一目录下先 flock 住 `wubi86.userdb/LOCK`，
+        //   带这行 → init ok 后 abort；去掉 → 干净退出。
+        // `deploy_all()` 不受影响（维护流程不开 userdb，同样条件下退出正常）。
     });
 
     Ok(())
