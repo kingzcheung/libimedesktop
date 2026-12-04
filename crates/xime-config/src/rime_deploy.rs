@@ -36,26 +36,46 @@ pub fn get_data_dirs() -> (PathBuf, PathBuf) {
 ///
 /// - Windows：单目录模型（对齐 Xime）——shared 与 user 都指向 `%APPDATA%/<name>/rime`，
 ///   安装目录自带的方案文件由宿主在启动时部署进去（首装全量、升级只强更非 custom 文件）。
-/// - Unix（双目录模型）：shared 取首个存在 default.yaml 的候选目录
+/// - macOS：单目录模型——shared 与 user 都是
+///   `~/Library/Application Support/<data_dir_name>/rime`。macOS 的应用数据在
+///   `Application Support`，不是 Linux 的 `~/.config`；真实安装里宿主会把
+///   shared 指到 `<XimeYi.app>/Contents/SharedSupport/rime` 并显式注入，
+///   这里只是没有注入时的兜底。
+/// - 其他 Unix（双目录模型）：shared 取首个存在 default.yaml 的候选目录
 ///   （`~/.local/share/<name>/rime-data` 或 `/usr/share/<name>/rime-data`），
 ///   user 为 `~/.config/<name>/rime`。
 ///
 /// 宿主应用在启动时可直接调用 [`set_rime_paths`] 注入，或省略调用走本默认值。
 pub fn default_rime_paths() -> RimePaths {
-    let config_dir = app_metadata().config_dir_name;
 
     #[cfg(windows)]
     {
         let base = std::env::var("APPDATA").unwrap_or_else(|_| ".".to_string());
-        let rime_dir = PathBuf::from(base).join(config_dir).join("rime");
+        let rime_dir = PathBuf::from(base)
+            .join(app_metadata().config_dir_name)
+            .join("rime");
         RimePaths {
             shared_data_dir: rime_dir.clone(),
             user_data_dir: rime_dir,
         }
     }
 
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
     {
+        let home = std::env::var("HOME").unwrap_or_else(|_| "/".to_string());
+        let rime_dir = PathBuf::from(home)
+            .join("Library/Application Support")
+            .join(app_metadata().data_dir_name)
+            .join("rime");
+        RimePaths {
+            shared_data_dir: rime_dir.clone(),
+            user_data_dir: rime_dir,
+        }
+    }
+
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        let config_dir = app_metadata().config_dir_name;
         let home = std::env::var("HOME").unwrap_or_else(|_| "/".to_string());
         let shared_candidates = [
             PathBuf::from(&home).join(format!(".local/share/{config_dir}/rime-data")),
@@ -170,7 +190,23 @@ mod tests {
             );
         }
 
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
+        {
+            let data_dir = app_metadata().data_dir_name;
+            assert_eq!(shared, user, "macOS 兜底也用单目录模型");
+            assert!(
+                user.ends_with(format!("Library/Application Support/{data_dir}/rime").as_str()),
+                "macOS 用户目录必须在 Application Support 下，实际: {}",
+                user.display()
+            );
+            assert!(
+                !user.to_string_lossy().contains("/.config/"),
+                "macOS 不该再用 XDG 的 ~/.config: {}",
+                user.display()
+            );
+        }
+
+        #[cfg(all(not(windows), not(target_os = "macos")))]
         {
             assert!(
                 !shared.starts_with("/usr/share/rime-data"),

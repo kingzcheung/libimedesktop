@@ -21,6 +21,12 @@ pub struct AppMetadata {
     pub homepage: &'static str,
     /// 配置目录名（小写），如 "xime"（Linux `~/.config/<name>`、`/usr/share/<name>`）。
     pub config_dir_name: &'static str,
+    /// 数据根目录名，如 "XimeYi"（macOS `~/Library/Application Support/<name>`）。
+    ///
+    /// 和 `config_dir_name` 分开是因为 macOS 的惯例是**产品名**（首字母大写），
+    /// 不是 Linux 的小写点目录名；把 `config_dir_name` 改掉会把在用的用户数据
+    /// 搬家。宿主应注入自己的产品名（`XimeYi` 宿主注入 `"XimeYi"`）。
+    pub data_dir_name: &'static str,
     /// 配置文件基名，如 "xime"（`<base>.yaml`、`<base>.custom.yaml`）。
     pub config_file_base: &'static str,
     /// librime distribution name。
@@ -44,6 +50,7 @@ static DEFAULT_METADATA: AppMetadata = AppMetadata {
     tagline: "基于 Rime 引擎的五笔输入法",
     homepage: "https://github.com/ximeiorg/libximecore",
     config_dir_name: "xime",
+    data_dir_name: "xime",
     config_file_base: "xime",
     distribution_name: "Xime",
     distribution_code_name: "Xime",
