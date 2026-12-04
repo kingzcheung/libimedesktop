@@ -26,9 +26,24 @@ pub fn rime_init(
     user_data_dir: &Path,
     distribution_name: &str,
 ) -> Result<(), RimeError> {
+    rime_init_with(shared_data_dir, user_data_dir, distribution_name, None)
+}
+
+/// 同 [`rime_init`]，但可以把 librime 的日志目录指到别处。
+///
+/// 不指定时 librime 会把 `rime.<app>.INFO/WARNING/ERROR` 写在**用户数据目录**
+/// 里——那是 rime 的数据目录，不是放日志的地方（macOS 上日志按惯例在
+/// `~/Library/Logs/<产品>`，且 rime 目录会被同步/备份）。宿主传一个 macOS 惯例
+/// 路径进来即可。
+pub fn rime_init_with(
+    shared_data_dir: &Path,
+    user_data_dir: &Path,
+    distribution_name: &str,
+    log_dir: Option<&Path>,
+) -> Result<(), RimeError> {
     let mut result = Ok(());
     INIT.call_once(|| {
-        result = do_init(shared_data_dir, user_data_dir, distribution_name);
+        result = do_init(shared_data_dir, user_data_dir, distribution_name, log_dir);
     });
     if let Some(error) = INIT_ERROR.get() {
         return Err(RimeError::InitFailed(error.clone()));
@@ -40,6 +55,7 @@ fn do_init(
     shared_data_dir: &Path,
     user_data_dir: &Path,
     distribution_name: &str,
+    log_dir: Option<&Path>,
 ) -> Result<(), RimeError> {
     std::fs::create_dir_all(user_data_dir)
         .map_err(|e| RimeError::InitFailed(format!("创建用户目录失败: {e}")))?;
@@ -53,6 +69,11 @@ fn do_init(
         .set_distribution_version("1.0")
         .set_app_name("rime.xime")
         .set_min_log_level(1);
+    if let Some(dir) = log_dir {
+        // 目录不存在时 librime 不会自己建，日志会静默丢失。
+        let _ = std::fs::create_dir_all(dir);
+        traits.set_log_dir(dir.to_string_lossy().as_ref());
+    }
 
     setup(&mut traits);
     if let Err(error) = initialize(&mut traits) {
