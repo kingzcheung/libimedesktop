@@ -757,7 +757,7 @@ pub fn package_cache_dir(schema_id: &str) -> std::path::PathBuf {
 pub enum Message {
     /// 切换左侧导航页面。
     PageSelected(usize),
-    /// 输入方案页：切换「已安装 / 已下载」标签。
+    /// 输入方案页：切换「已安装 / 方案包 / …」标签。
     SchemaTab(usize),
     /// 输入方案页：选择某个已安装方案。
     SelectSchema(usize),

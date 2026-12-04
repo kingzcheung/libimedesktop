@@ -37,16 +37,9 @@ pub fn view<'a>(settings: &'a SettingsState, colors: &'a ThemeColors) -> Element
         .padding(20)
         .width(Length::Fill);
 
-    // tab 下标：0 已安装 / 1 已下载 / 2 已导入 / DICT_TAB_INDEX 方案词表。
+    // tab 下标：0 已安装 / 1 方案包 / DICT_TAB_INDEX 方案词表 / OPTIONS_TAB_INDEX 选项。
     content = content.push(match tab {
-        1 => downloads_tab(
-            &installed_ids,
-            busy_id,
-            any_busy,
-            settings.market_schema.install_message.as_deref(),
-            colors,
-        ),
-        2 => imports_tab(
+        1 => packages_tab(
             &installed_ids,
             busy_id,
             any_busy,
@@ -64,20 +57,20 @@ pub fn view<'a>(settings: &'a SettingsState, colors: &'a ThemeColors) -> Element
 
 /// 「方案词表」tab 的下标。
 ///
-/// 只在启用词典机制时存在，且排在「已导入」之后——写在这一个常量里，别处
+/// 只在启用词典机制时存在，且排在「方案包」之后——写在这一个常量里，别处
 /// （`app.rs` 换 tab 的处理）按它判断，免得再出现「加了一个 tab、读词表的逻辑
 /// 落到别的页上」这种静默错位。
 #[cfg(any(windows, feature = "dict-page"))]
-pub const DICT_TAB_INDEX: usize = 3;
+pub const DICT_TAB_INDEX: usize = 2;
 
 /// 「选项」tab 的下标（永远排在最后）。
 ///
 /// 它必须跟着「方案词表」一起变：`tab_bar` 按位置下标高亮，条件编译掉一个 tab
 /// 之后位置会整体前移，写死 4 会让高亮错位、`app.rs` 的按 tab 派发也会串页。
 #[cfg(any(windows, feature = "dict-page"))]
-pub const OPTIONS_TAB_INDEX: usize = 4;
-#[cfg(not(any(windows, feature = "dict-page")))]
 pub const OPTIONS_TAB_INDEX: usize = 3;
+#[cfg(not(any(windows, feature = "dict-page")))]
+pub const OPTIONS_TAB_INDEX: usize = 2;
 
 /// 按钮展示态：标签 + 是否可点 + 是否危险色（卸载类）。
 ///
@@ -301,13 +294,13 @@ pub fn import_dialog<'a>(
     Some(dialog.into())
 }
 
-/// 分段标签：已安装 / 已下载 / 方案词表。
+/// 分段标签：已安装 / 方案包 / 方案词表 / 选项。
 fn schema_tab_bar<'a>(active: usize, colors: &'a ThemeColors) -> Element<'a, Message> {
     // 「方案词表」tab 仅在启用词典机制时存在（Windows 恒开；Linux 走 dict-page）。
     #[cfg(any(windows, feature = "dict-page"))]
-    let labels = ["已安装", "已下载", "已导入", "方案词表", "选项"];
+    let labels = ["已安装", "方案包", "方案词表", "选项"];
     #[cfg(not(any(windows, feature = "dict-page")))]
-    let labels = ["已安装", "已下载", "已导入", "选项"];
+    let labels = ["已安装", "方案包", "选项"];
     crate::components::widgets::tab_bar(&labels, active, colors, Message::SchemaTab)
 }
 
@@ -646,31 +639,43 @@ fn clean_card<'a>(
     .into()
 }
 
-/// 已下载方案包列表。
+/// 「方案包」tab：本机所有「已下载」与「已导入」的方案包，一页列表。
 ///
-/// `busy_id` 是当前正在安装/卸载的方案包 id，`any_busy` 表示有任务在跑：
-/// 两者一起决定每张卡片的按钮是「安装 / 卸载」还是「安装中… / 卸载中…」。
-fn downloads_tab<'a>(
+/// 两类包在磁盘上是同一种东西——`market/<包 id>/` 下的一个压缩包，唯一区别是
+/// 导入的包多一份 `.import.json` 来源标记。拆成两个 tab 会让同一个包在两处出现、
+/// 也让用户看不出「我导进来的那个到底装没装上」；安卓版的「方案包」页就是合成
+/// 一页的：状态（已安装 / 已下载）用文字表达，来源用徽标区分。
+fn packages_tab<'a>(
     installed_ids: &[String],
     busy_id: Option<&str>,
     any_busy: bool,
     install_message: Option<&str>,
     colors: &'a ThemeColors,
 ) -> Element<'a, Message> {
-    // 本地导入的包在「已导入」页单列：同一个目录里混着「商店下载」和「自己拖进来
-    // 的 zip」，只靠包 id 分不出来，两个列表重复出现同一个包也会让人困惑。
-    let imported = crate::state::imported_schema_ids();
-    let pkg_ids: Vec<String> = scan_market_dir()
+    let imported = crate::state::imported_schema_packages();
+    let mut rows: Vec<(String, Option<crate::state::ImportProvenance>)> = scan_market_dir()
         .into_iter()
-        .filter(|id| !imported.iter().any(|imp| crate::state::package_id_eq(imp, id)))
+        .map(|id| {
+            let provenance = imported
+                .iter()
+                .find(|(imp, _)| crate::state::package_id_eq(imp, &id))
+                .map(|(_, p)| p.clone());
+            (id, provenance)
+        })
         .collect();
+    // 已安装的排前面（安卓版同样把「使用中」置顶），其余按 id 稳定排序。
+    rows.sort_by(|a, b| {
+        let a_installed = installed_ids.iter().any(|x| crate::state::package_id_eq(x, &a.0));
+        let b_installed = installed_ids.iter().any(|x| crate::state::package_id_eq(x, &b.0));
+        b_installed.cmp(&a_installed).then_with(|| a.0.cmp(&b.0))
+    });
 
-    if pkg_ids.is_empty() {
+    if rows.is_empty() {
         return column![
-            text("暂无已下载的方案包")
+            text("还没有下载或导入任何方案包")
                 .size(14)
                 .color(colors.foreground_muted),
-            text("请前往「扩展商店」下载；本地文件用右上角「导入方案」，导入后到「已导入」查看")
+            text("到「扩展商店」下载一个，或用右上角「导入方案」选本地 .zip / .tar.gz、填一个下载地址")
                 .size(14)
                 .color(colors.foreground_muted),
         ]
@@ -682,17 +687,16 @@ fn downloads_tab<'a>(
     }
 
     let mut list = column![].spacing(8).width(Length::Fill);
-    for pkg_id in &pkg_ids {
-        // 已安装判定用归一化 id：注册表记的是索引 id，界面传来的是规范化 id，
-        // 但历史目录名归一后仍可能与注册表写法有细微差别。
+    for (pkg_id, provenance) in &rows {
         let installed = installed_ids
             .iter()
             .any(|id| crate::state::package_id_eq(id, pkg_id));
-        // 本机已有其他方案包 → 安装需先经冲突确认（方案隔离）。
+        // 本机已有其他方案包 → 安装需先经冲突确认（同一时刻只装一个方案集）。
         let needs_isolation = !installed && !installed_ids.is_empty();
         let busy_self = busy_id == Some(pkg_id.as_str());
         list = list.push(package_card(
             pkg_id,
+            provenance.as_ref(),
             installed,
             needs_isolation,
             busy_self,
@@ -700,15 +704,17 @@ fn downloads_tab<'a>(
             colors,
         ));
     }
-    // 安装失败的提示也在这里显示：点「安装」的动作就在本页，错误不该只出现在另一个 tab。
+    // 安装失败的提示也在这里显示：点「安装」的动作就在本页，错误不该只出现在别处。
     if let Some(msg) = install_message {
         list = list.push(text(msg.to_string()).size(13).color(colors.error));
     }
     list.into()
 }
 
+/// 单个方案包卡片：名字（id）/ 来源 / 状态 + 安装·卸载·删除。
 fn package_card<'a>(
     pkg_id: &str,
+    provenance: Option<&crate::state::ImportProvenance>,
     installed: bool,
     needs_isolation: bool,
     busy_self: bool,
@@ -745,153 +751,16 @@ fn package_card<'a>(
         button_danger("删除", &colors, Message::DeleteSchema(sid.clone())).into()
     };
 
-    let status = if busy_self {
-        if installed {
-            "正在卸载：删除该方案包的文件与部署缓存…"
-        } else {
-            "正在安装：解压方案包并全量部署（词典较多时需要一会儿）…"
-        }
-    } else if installed {
-        "已安装至输入法"
-    } else if needs_isolation {
-        "已下载，未安装（安装前会提示先卸载本机已有方案包）"
-    } else {
-        "已下载，未安装"
+    let display_name = match provenance {
+        Some(p) if p.name != pkg_id => p.name.clone(),
+        _ => crate::state::market_schema_display_name(pkg_id),
     };
-
-    let display_name = crate::state::market_schema_display_name(pkg_id);
     let title = if display_name == pkg_id {
         pkg_id.to_string()
     } else {
         format!("{}（{}）", display_name, pkg_id)
     };
 
-    container(
-        row![
-            column![
-                text(title).size(14).color(colors.foreground),
-                text(status).size(13).color(colors.foreground_muted),
-            ]
-            .spacing(2)
-            .width(Length::Fill),
-            action_widget,
-            delete_widget,
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center)
-        .width(Length::Fill)
-        .padding(12),
-    )
-    .width(Length::Fill)
-    .style(move |_| card_style(&colors))
-    .into()
-}
-
-/// 「已导入」tab：本地文件 / URL 导入的方案包。
-///
-/// 导入的包和商店下载的包在磁盘上是同一种东西（`market/<包 id>/` 下一个压缩包），
-/// 早前只有「已下载」一个列表，导入完就只剩一行包 id——用户找不到「我导进来的
-/// 那个」，也看不出它到底装没装上。这里按来源标记单列，显示来源、导入时间与
-/// 安装状态；安装/卸载/删除用的还是同一套消息，行为与已下载页完全一致。
-fn imports_tab<'a>(
-    installed_ids: &[String],
-    busy_id: Option<&str>,
-    any_busy: bool,
-    install_message: Option<&str>,
-    colors: &'a ThemeColors,
-) -> Element<'a, Message> {
-    let imports = crate::state::imported_schema_packages();
-
-    if imports.is_empty() {
-        return column![
-            text("还没有导入过方案包")
-                .size(14)
-                .color(colors.foreground_muted),
-            text("点右上角「导入方案」，选本地 .zip / .tar.gz，或填一个下载地址")
-                .size(14)
-                .color(colors.foreground_muted),
-        ]
-        .spacing(8)
-        .align_x(Alignment::Center)
-        .width(Length::Fill)
-        .padding(48)
-        .into();
-    }
-
-    let mut list = column![].spacing(8).width(Length::Fill);
-    for (id, provenance) in &imports {
-        let installed = installed_ids
-            .iter()
-            .any(|x| crate::state::package_id_eq(x, id));
-        // 本机已有其他方案包 → 安装需先经冲突确认（方案隔离）。
-        let needs_isolation = !installed && !installed_ids.is_empty();
-        let busy_self = busy_id == Some(id.as_str());
-        list = list.push(import_card(
-            id,
-            provenance,
-            installed,
-            needs_isolation,
-            busy_self,
-            any_busy,
-            colors,
-        ));
-    }
-    if let Some(msg) = install_message {
-        list = list.push(text(msg.to_string()).size(13).color(colors.error));
-    }
-    list.into()
-}
-
-/// 单个导入包卡片：名字 / 来源 / 导入时间 + 安装、删除。
-fn import_card<'a>(
-    pkg_id: &str,
-    provenance: &crate::state::ImportProvenance,
-    installed: bool,
-    needs_isolation: bool,
-    busy_self: bool,
-    any_busy: bool,
-    colors: &'a ThemeColors,
-) -> Element<'a, Message> {
-    let colors = *colors;
-    let sid = pkg_id.to_string();
-    let action = action_button(
-        if installed { "卸载" } else { "安装" },
-        if installed {
-            "卸载中…"
-        } else {
-            "安装中…"
-        },
-        installed,
-        busy_self,
-        any_busy,
-    );
-    let action_widget: Element<'a, Message> = if action.enabled {
-        if action.danger {
-            button_danger(action.label, &colors, Message::UninstallSchema(sid.clone())).into()
-        } else {
-            button_primary(action.label, &colors, Message::InstallSchema(sid.clone())).into()
-        }
-    } else {
-        button_disabled(action.label, &colors)
-    };
-    let delete_widget: Element<'a, Message> = if installed {
-        button_disabled("先卸载", &colors)
-    } else if busy_self || any_busy {
-        button_disabled("删除", &colors)
-    } else {
-        button_danger("删除", &colors, Message::DeleteSchema(sid.clone())).into()
-    };
-
-    let title = if provenance.name == pkg_id {
-        pkg_id.to_string()
-    } else {
-        format!("{}（{}）", provenance.name, pkg_id)
-    };
-    let source = if provenance.kind == "url" {
-        format!("来源：{}", provenance.source)
-    } else {
-        format!("来源文件：{}", provenance.source)
-    };
     let state_line = if busy_self {
         if installed {
             "正在卸载：删除该方案包的文件与部署缓存…"
@@ -901,38 +770,49 @@ fn import_card<'a>(
     } else if installed {
         "已安装至输入法"
     } else if needs_isolation {
-        "已导入，未安装（安装前会提示先卸载本机已有方案包）"
+        "已下载，未安装（安装时会提示先卸载本机已有的方案包）"
     } else {
-        "已导入，未安装"
+        "已下载，未安装"
     };
 
-    container(
-        row![
-            column![
-                row![
-                    text(title).size(14).color(colors.foreground),
-                    badge("本地导入", colors.foreground_muted, colors.surface_variant),
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center),
-                text(source).size(12).color(colors.foreground_muted),
-                text(format!(
-                    "导入于 {} · {}",
-                    relative_time(provenance.imported_at),
-                    state_line
-                ))
-                .size(13)
-                .color(colors.foreground_muted),
-            ]
-            .spacing(2)
-            .width(Length::Fill),
-            action_widget,
-            delete_widget,
-        ]
+    let mut info = column![].spacing(2).width(Length::Fill);
+    let mut title_row = row![text(title).size(14).color(colors.foreground)]
         .spacing(8)
-        .align_y(Alignment::Center)
-        .width(Length::Fill)
-        .padding(12),
+        .align_y(Alignment::Center);
+    if provenance.is_some() {
+        title_row = title_row.push(badge(
+            "本地导入",
+            colors.foreground_muted,
+            colors.surface_variant,
+        ));
+    }
+    info = info.push(title_row);
+    if let Some(p) = provenance {
+        let source = if p.kind == "url" {
+            format!("来源：{}", p.source)
+        } else {
+            format!("来源文件：{}", p.source)
+        };
+        info = info.push(text(source).size(12).color(colors.foreground_muted));
+        info = info.push(
+            text(format!(
+                "导入于 {} · {}",
+                relative_time(p.imported_at),
+                state_line
+            ))
+            .size(13)
+            .color(colors.foreground_muted),
+        );
+    } else {
+        info = info.push(text(state_line).size(13).color(colors.foreground_muted));
+    }
+
+    container(
+        row![info, action_widget, delete_widget]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .width(Length::Fill)
+            .padding(12),
     )
     .width(Length::Fill)
     .style(move |_| card_style(&colors))
