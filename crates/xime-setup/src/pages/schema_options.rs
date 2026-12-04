@@ -43,8 +43,8 @@ pub fn view<'a>(settings: &'a SettingsState, colors: &'a ThemeColors) -> Element
     // 下拉必须长在这一页上：选项是按方案来的，一个方案一套开关。之前这一页只是
     // 跟着「已安装」列表的选中项走，界面上不写方案名，用户看到一张没有主人的开关
     // 列表（比如 melt_eng 只有一个 `ascii_mode` → 只显示「ASCII-OFF」），会以为功能
-    // 坏了。选择走 `Message::SelectSchema`，与「已安装」列表共用同一个选中项，
-    // 两边不会各选各的。
+    // 坏了。选择走 `Message::OptionsSelectSchema`：只换「要编辑哪个方案」，不切换
+    // 当前方案、不部署——落盘和部署都只发生在点「应用」时。
     content = content.push(
         row![
             text("方案选项")
@@ -155,8 +155,8 @@ fn reveal_message(page: &SchemaOptionsPageState) -> Message {
 /// 下拉里的一个方案。
 ///
 /// `pick_list` 要求选项实现 `ToString`；直接拿下标当下拉项会显示成数字，所以包
-/// 一层。`index` 指回 `available_schemas`，选中后发 `Message::SelectSchema`——
-/// 和「已安装」列表点一行走的是同一条路径，两个 tab 共用一个选中项。
+/// 一层。`index` 指回 `available_schemas`，选中后发 [`Message::OptionsSelectSchema`]
+/// ——这一页只换「要编辑谁」，不切当前方案、不部署；落盘只发生在点「应用」时。
 #[derive(Clone, PartialEq, Eq)]
 struct SchemeChoice {
     index: usize,
@@ -192,7 +192,7 @@ fn scheme_picker<'a>(settings: &'a SettingsState, colors: &ThemeColors) -> Eleme
         .get(settings.input_schema.selected_schema)
         .cloned();
     pick_list(choices, selected, |choice: SchemeChoice| {
-        Message::SelectSchema(choice.index)
+        Message::OptionsSelectSchema(choice.index)
     })
     .placeholder("选择方案")
     .text_size(12)

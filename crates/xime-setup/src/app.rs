@@ -224,6 +224,13 @@ pub fn update(state: &mut SettingsApp, message: Message) -> Task<Message> {
                 }
             }
         }
+        Message::OptionsSelectSchema(i) => {
+            // 只换「选项」页的浏览对象，不走 save_schema：不写启用列表、不通知宿主、
+            // 不部署。用户点「应用」才会落盘。
+            state.settings.input_schema.selected_schema = i;
+            state.settings.input_schema.options.loaded = false;
+            state.settings.schema_options_ensure();
+        }
         Message::DeploySchemas => {
             state.settings.start_deploy();
         }
