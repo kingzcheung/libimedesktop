@@ -45,6 +45,7 @@ pub fn view<'a>(settings: &'a SettingsState, colors: &'a ThemeColors) -> Element
                 .color(colors.foreground),
             badge(label, fg, bg),
             Space::new().width(Length::Fill),
+            text_button("显示配置文件", &colors, reveal_message(page)),
             text_button("重新读取", &colors, Message::SchemaOptionsReload),
         ]
         .spacing(10)
@@ -121,6 +122,17 @@ pub fn view<'a>(settings: &'a SettingsState, colors: &'a ThemeColors) -> Element
     }
 
     content.into()
+}
+
+/// 「显示配置文件」：有 custom 文件就选中它，没有就打开配置目录。
+///
+/// 这一页写入的就是 `<方案>.custom.yaml`，用户想核对/手改时用得着。
+fn reveal_message(page: &SchemaOptionsPageState) -> Message {
+    if page.schema_id.is_empty() {
+        Message::OpenRimeDir
+    } else {
+        Message::RevealSchemaConfig(page.schema_id.clone())
+    }
 }
 
 /// 一行开关：左边是当前状态名 + 选项名，右边是控件。

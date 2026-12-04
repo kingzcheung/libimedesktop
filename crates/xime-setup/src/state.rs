@@ -831,8 +831,15 @@ pub enum Message {
     TogglePlugin(String, bool),
     /// 扩展商店：方案市场 / 模型市场加载失败后重试。
     MarketRetry,
-    /// 输入方案页：打开用户数据目录。
+    /// 关于页：打开设置程序的数据根目录（库、日志、market、rime 都在它下面）。
     OpenUserDataDir,
+    /// 输入方案页 / 选项页：打开 Rime 用户配置目录（`<数据根>/rime`）。
+    ///
+    /// 和 `OpenUserDataDir` 分开：数据根里是 `xime.db`、日志、socket，用户点这个
+    /// 按钮想看的是 `*.schema.yaml` / `*.custom.yaml`，多一层目录等于多点一次。
+    OpenRimeDir,
+    /// 选项页：在文件管理器里定位某个方案的 custom 配置（没有就打开配置目录）。
+    RevealSchemaConfig(String),
     /// 关于页：在浏览器里打开项目主页。
     OpenProjectHomepage,
     /// 扩展商店：切换「方案 / 模型」Tab。

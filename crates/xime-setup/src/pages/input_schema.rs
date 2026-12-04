@@ -27,7 +27,7 @@ pub fn view<'a>(settings: &'a SettingsState, colors: &'a ThemeColors) -> Element
         Space::new().width(Length::Fill),
         button_primary("部署方案", colors, Message::DeploySchemas),
         button_secondary("导入方案", colors, Message::SchemaImportOpen),
-        button_secondary("打开数据目录", colors, Message::OpenUserDataDir),
+        button_secondary("打开配置目录", colors, Message::OpenRimeDir),
     ]
     .align_y(Alignment::Center)
     .spacing(12);

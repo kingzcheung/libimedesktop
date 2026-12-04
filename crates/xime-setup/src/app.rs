@@ -56,6 +56,25 @@ fn open_directory(dir: &std::path::Path) {
     let _ = std::process::Command::new(cmd).arg(dir).spawn();
 }
 
+/// 在文件管理器里选中某个文件（macOS `open -R` / Windows `explorer /select,`）。
+///
+/// 「打开目录」只能到目录层；用户想看的往往就是那个 `<方案>.custom.yaml`，
+/// 直接选中它比让用户在一堆 yaml 里翻要省事。
+fn reveal_in_file_manager(path: &std::path::Path) {
+    if cfg!(target_os = "macos") {
+        let _ = std::process::Command::new("open")
+            .arg("-R")
+            .arg(path)
+            .spawn();
+    } else if cfg!(target_os = "windows") {
+        let _ = std::process::Command::new("explorer")
+            .arg(format!("/select,{}", path.display()))
+            .spawn();
+    } else if let Some(parent) = path.parent() {
+        open_directory(parent);
+    }
+}
+
 /// 用系统默认浏览器打开链接（关于页的「项目主页」）。
 fn open_url(url: &str) {
     open_directory(std::path::Path::new(url));
@@ -224,6 +243,19 @@ pub fn update(state: &mut SettingsApp, message: Message) -> Task<Message> {
             let (_, user_dir) = xime_config::get_data_dirs();
             let dir = user_dir.parent().unwrap_or(&user_dir);
             open_directory(dir);
+        }
+        Message::OpenRimeDir => {
+            let (_, rime_dir) = xime_config::get_data_dirs();
+            open_directory(&rime_dir);
+        }
+        Message::RevealSchemaConfig(schema_id) => {
+            let (_, rime_dir) = xime_config::get_data_dirs();
+            let custom = rime_dir.join(format!("{schema_id}.custom.yaml"));
+            if custom.is_file() {
+                reveal_in_file_manager(&custom);
+            } else {
+                open_directory(&rime_dir);
+            }
         }
         Message::OpenProjectHomepage => {
             open_url(xime_config::app_metadata().homepage);
