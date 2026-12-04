@@ -3444,10 +3444,20 @@ fn load_schema_snapshot() -> SchemaSnapshot {
     let mut builtin_restorable = false;
     let mut builtin_cleanable = false;
     // 双目录模型下方案在共享目录（app 包内），注册表只登记用户目录的文件。
-    let (shared_dir, _) = get_data_dirs();
+    let (shared_dir, user_dir) = get_data_dirs();
 
     if let Ok(manager) = SchemaManager::new() {
-        schemas = manager.get_schema_list();
+        // 只认用户目录里的 `<id>.schema.yaml`（对齐安卓 `SchemeFiles.installedSchemaIds`：
+        // 「只有根目录的 `<id>.schema.yaml` 算方案」）。
+        //
+        // 共享目录（app 包内 `SharedSupport/rime`）只是「还原内置方案包」的种子源，
+        // 不是「已安装」。`SchemaManager::get_schema_list()` 会连带扫描共享目录，
+        // 于是一旦内置方案被隔离（文件从用户目录移进 `market/builtin/`），这里又会
+        // 从共享目录把它们捞回来——「已安装」页永远挂着一个内置分组，看起来就像
+        // 装了第三方包之后内置那套还在。
+        let mut list = manager.get_schema_list();
+        list.retain(|schema| user_dir.join(format!("{}.schema.yaml", schema.schema_id)).is_file());
+        schemas = list;
         packages = vec![BUILTIN_PACKAGE_ID.to_string(); schemas.len()];
         if let Ok(manifest) = schema_manifest() {
             let mut registry = manifest.load_registry();
@@ -3459,13 +3469,10 @@ fn load_schema_snapshot() -> SchemaSnapshot {
             }
             for (i, schema) in schemas.iter().enumerate() {
                 let rel = format!("{}.schema.yaml", schema.schema_id);
+                // 查不到归属时才退回「内置」：用户目录里的无主方案由
+                // `register_local_package()` 归到 `local`，正常不会走到这里。
                 if let Some(pkg) = SchemaManifest::package_of(&registry, &rel) {
                     packages[i] = pkg;
-                } else if shared_dir.join(&rel).is_file() {
-                    // 随包分发的方案：注册表里查不到（它只登记用户目录），
-                    // 但文件在共享目录里，归属就是内置包。这里只影响分组显示，
-                    // 不参与卸载/校验，避免误删 app 包内的文件。
-                    packages[i] = BUILTIN_PACKAGE_ID.to_string();
                 }
             }
             // 内置方案可一键还原的判定：market/builtin/ 备份存在，且当前
