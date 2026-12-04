@@ -8086,13 +8086,18 @@ fn nonempty_packages(registry: &Registry) -> Vec<String> {
 }
 
 /// 安装前冲突预检（对齐安卓 `installPackage` 的「rime 目录已有其他方案」判定）：
-/// 先把无主方案文件登记为内置方案包，再取注册表里除自身外的**其它第三方方案包**。
+/// 先把无主方案文件登记为内置方案包，再取注册表里除自身外的**全部方案包**。
 ///
-/// 内置方案包与本地方案都不算冲突方：内置方案包是宿主自带的基础文件，
-/// 卸掉它只会让用户失去默认方案；本地方案只是「用户自己放进 rime 目录、
-/// 没登记来源」的兜底记录。两者都排除后，安装冲突弹窗只会列出真正占用文件的
-/// 第三方方案包。
-/// 也供自动化验证脚本检查「冲突弹窗只列真正占用的第三方包」（诊断入口）。
+/// **方案来源互斥**：同一时刻只能有一个来源的方案集处在已安装状态（安卓版
+/// `LocalPackageItem.installed` 的注释就是「同一时刻只有一个包是“已安装”」，
+/// 装新包 = 当前方案集的内容被替换）。所以内置方案包**也算冲突方**——装第三方
+/// 方案时先把内置那一套卸掉（进 `market/builtin/` 备份，「还原内置方案包」随时
+/// 可取回）。这与本文件里还原方向的原则一致：不允许「内置 + 第三方」混装。
+///
+/// 本地方案（`local`）不算冲突方：它只是「用户自己放进 rime 目录、没登记来源」
+/// 的兜底记录，没有可卸载的包边界。
+///
+/// 也供自动化验证脚本检查「冲突弹窗只列真正占用的方案包」（诊断入口）。
 pub fn schema_install_conflict(schema_id: &str) -> Result<SchemaInstallConflict, String> {
     let manifest = schema_manifest()?;
     // 注册表已有内置包时跳过递归扫描（审计 P0：预检是安装点击后的头几百毫秒）。
@@ -8103,11 +8108,7 @@ pub fn schema_install_conflict(schema_id: &str) -> Result<SchemaInstallConflict,
     }
     let packages: Vec<String> = nonempty_packages(&registry)
         .into_iter()
-        .filter(|pkg| {
-            pkg != BUILTIN_PACKAGE_ID
-                && pkg != LOCAL_PACKAGE_ID
-                && !same_package_id(pkg, schema_id)
-        })
+        .filter(|pkg| pkg != LOCAL_PACKAGE_ID && !same_package_id(pkg, schema_id))
         .collect();
     Ok(SchemaInstallConflict {
         schema_id: schema_id.to_string(),
