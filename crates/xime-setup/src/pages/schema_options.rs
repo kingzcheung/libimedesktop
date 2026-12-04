@@ -262,20 +262,6 @@ fn params_card<'a>(page: &'a SchemaOptionsPageState, colors: &ThemeColors) -> El
         &colors,
     ));
 
-    let hotkeys_input = text_input("F4", &draft.hotkeys)
-        .size(13)
-        .padding([6, 8])
-        .width(Length::Fixed(190.0))
-        .style(move |_theme, status| text_input_style(&colors, status))
-        .on_input(Message::SchemaHotkeysChanged);
-    list = list.push(param_row(
-        "方案选单快捷键",
-        "switcher/hotkeys · 全局生效，多个用逗号分隔",
-        hotkeys_input.into(),
-        patch.switcher_hotkeys.is_some(),
-        &colors,
-    ));
-
     // 方案声明了的标量参数（没声明的不显示：改一个方案根本不读的键只会误导）。
     for (key, value) in &draft.tunables {
         let Some((label, hint)) = tunable_labels(key) else {

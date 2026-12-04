@@ -253,8 +253,8 @@ pub fn update(state: &mut SettingsApp, message: Message) -> Task<Message> {
         Message::SchemaParamDigitSeparator(on) => {
             state.settings.schema_param_digit_separator(on);
         }
-        Message::SchemaHotkeysChanged(text) => {
-            state.settings.schema_hotkeys_edit(text);
+        Message::ModifierHotkeysChanged(text) => {
+            state.settings.modifier_hotkeys_edit(text);
         }
         Message::SchemaTunableSet(key, value) => {
             state.settings.schema_tunable_set(key, value);

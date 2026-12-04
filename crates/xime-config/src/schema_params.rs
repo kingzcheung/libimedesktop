@@ -262,6 +262,28 @@ pub fn write_schema_params(
     Ok(changed)
 }
 
+/// 只读方案选单快捷键（`switcher/hotkeys`，全局）。
+pub fn load_switcher_hotkeys() -> Result<Vec<String>, String> {
+    init_rime_deployer()?;
+    let config = Config::open_deployed(GLOBAL_CONFIG_STEM)
+        .map_err(|e| format!("打开全局配置失败: {e}"))?;
+    Ok(read_global_hotkeys(&config))
+}
+
+/// 只写方案选单快捷键（快捷键页用）。
+pub fn write_switcher_hotkeys(user_dir: &Path, hotkeys: &[String]) -> Result<bool, String> {
+    write_patch_values(
+        user_dir,
+        GLOBAL_CONFIG_STEM,
+        &[("switcher/hotkeys", flow_sequence(hotkeys))],
+    )
+}
+
+/// 清掉方案选单快捷键的 patch（恢复全局默认）。
+pub fn clear_switcher_hotkeys(user_dir: &Path) -> Result<bool, String> {
+    clear_patch_values(user_dir, GLOBAL_CONFIG_STEM, &["switcher/hotkeys"])
+}
+
 /// 只读修饰键（快捷键页用；不碰方案级参数，因此不需要方案 id）。
 pub fn load_modifier_settings() -> Result<ModifierSettings, String> {
     init_rime_deployer()?;

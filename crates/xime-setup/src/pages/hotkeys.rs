@@ -1,11 +1,11 @@
 use crate::components::settings::{settings_group, settings_item, settings_page};
 use crate::components::widgets::{
     button_disabled, button_primary, card_style, kbd, pick_list_menu_style, pick_list_style,
-    switch, text_button,
+    switch, text_button, text_input_style,
 };
 use crate::state::{Message, ModifierKey, SettingsState, MODIFIER_ACTIONS};
 use crate::theme::ThemeColors;
-use iced::widget::{column, container, pick_list, row, text, Space};
+use iced::widget::{column, container, pick_list, row, text, text_input, Space};
 use iced::{Alignment, Element, Length};
 
 pub fn view<'a>(settings: &'a SettingsState, colors: &'a ThemeColors) -> Element<'a, Message> {
@@ -89,7 +89,7 @@ fn modifier_group<'a>(
 
     if page.loading && !page.loaded {
         return settings_group(
-            "修饰键行为",
+            "按键行为",
             Some("读取中…"),
             &colors,
             vec![text("正在读取修饰键配置…")
@@ -101,7 +101,7 @@ fn modifier_group<'a>(
 
     if let Some(error) = &page.error {
         return settings_group(
-            "修饰键行为",
+            "按键行为",
             Some("读取失败"),
             &colors,
             vec![text(error.as_str())
@@ -113,6 +113,19 @@ fn modifier_group<'a>(
 
     let draft = &page.draft;
     let mut items: Vec<Element<'a, Message>> = Vec::with_capacity(8);
+
+    let hotkey_input = text_input("F4", &page.switcher)
+        .size(13)
+        .padding([6, 8])
+        .width(Length::Fixed(190.0))
+        .style(move |_theme, status| text_input_style(&colors, status))
+        .on_input(Message::ModifierHotkeysChanged);
+    items.push(settings_item(
+        "方案选单快捷键",
+        Some("switcher/hotkeys · 弹出方案选单的键，多个用逗号分隔"),
+        &colors,
+        hotkey_input.into(),
+    ));
 
     items.push(settings_item(
         "Caps Lock 保持系统行为",
@@ -194,8 +207,8 @@ fn modifier_group<'a>(
     items.push(footer.into());
 
     settings_group(
-        "修饰键行为",
-        Some("Caps Lock / Shift / Control 按下时的动作（全局设置）"),
+        "按键行为",
+        Some("方案选单快捷键 + Caps Lock / Shift / Control 按下时的动作（全局设置）"),
         &colors,
         items,
     )

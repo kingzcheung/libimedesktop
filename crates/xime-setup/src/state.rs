@@ -11,9 +11,10 @@ use xime_config::schema_manifest::{
 /// 供页面层判断两个 id 是否指向同一个方案包（忽略大小写/分隔符/版本尾巴）。
 pub use xime_config::schema_manifest::same_package_id as package_id_eq;
 use xime_config::{
-    clear_modifier_settings, clear_schema_params, clear_switch_resets, deploy_all, get_data_dirs,
-    load_modifier_settings, load_schema_options, load_schema_params, write_modifier_settings,
-    write_schema_params, write_switch_resets, ColorScheme, DarkMode, SchemaConfig,
+    clear_modifier_settings, clear_schema_params, clear_switch_resets, clear_switcher_hotkeys,
+    deploy_all, get_data_dirs, load_modifier_settings, load_schema_options, load_schema_params,
+    load_switcher_hotkeys, write_modifier_settings, write_schema_params, write_switch_resets,
+    write_switcher_hotkeys, ColorScheme, DarkMode, SchemaConfig,
     SchemaConfigManager, SchemaInfo, SchemaManager, SchemaOptions, SchemaParams,
     SchemaParamsPatch, XimeConfig,
 };
@@ -35,8 +36,9 @@ static SCHEMA_OPTIONS_RESULT: OnceLock<
 > = OnceLock::new();
 
 /// 快捷键页「修饰键」的后台读取结果（全局 `ascii_composer`）。
-static MODIFIERS_RESULT: OnceLock<Mutex<Option<Result<xime_config::ModifierSettings, String>>>> =
-    OnceLock::new();
+static MODIFIERS_RESULT: OnceLock<
+    Mutex<Option<Result<(xime_config::ModifierSettings, Vec<String>), String>>>,
+> = OnceLock::new();
 
 /// 本地方案导入的后台准备结果（复制/下载完成后的包 id）。
 static SCHEMA_IMPORT_RESULT: OnceLock<Mutex<Option<Result<String, String>>>> = OnceLock::new();
@@ -94,7 +96,7 @@ fn schema_options_result(
 }
 
 fn modifiers_result(
-) -> &'static Mutex<Option<Result<xime_config::ModifierSettings, String>>> {
+) -> &'static Mutex<Option<Result<(xime_config::ModifierSettings, Vec<String>), String>>> {
     MODIFIERS_RESULT.get_or_init(|| Mutex::new(None))
 }
 
@@ -793,10 +795,10 @@ pub enum Message {
     SchemaParamSpellingHints(bool),
     /// 输入方案页「选项」tab：数字后标点直出开关。
     SchemaParamDigitSeparator(bool),
-    /// 输入方案页「选项」tab：方案选单快捷键输入框。
-    SchemaHotkeysChanged(String),
     /// 输入方案页「选项」tab：某个标量参数（键，值）。
     SchemaTunableSet(&'static str, xime_config::ParamValue),
+    /// 快捷键页：方案选单快捷键输入框。
+    ModifierHotkeysChanged(String),
     /// 快捷键页：修饰键的切换动作。
     ModifierSet(ModifierKey, String),
     /// 快捷键页：Caps Lock 是否保留系统原有大小写行为。
@@ -1852,11 +1854,6 @@ impl SettingsState {
         self.input_schema.options.param_draft.digit_separator = on;
     }
 
-    /// 参数区：方案选单快捷键原文（只改草稿，应用时才按逗号拆成列表）。
-    pub fn schema_hotkeys_edit(&mut self, text: String) {
-        self.input_schema.options.param_draft.hotkeys = text;
-    }
-
     /// 参数区：某个标量参数（只改草稿，点「应用」才落盘）。
     pub fn schema_tunable_set(&mut self, key: &str, value: xime_config::ParamValue) {
         let draft = &mut self.input_schema.options.param_draft;
@@ -1887,9 +1884,14 @@ impl SettingsState {
             page.error = None;
             page.settings = xime_config::ModifierSettings::default();
             page.draft = ModifierDraft::default();
+            page.switcher_current = String::new();
+            page.switcher = String::new();
         }
         std::thread::spawn(|| {
-            let result = load_modifier_settings();
+            // 两样都是全局配置，一次读完再一起回传，免得界面上出现「一半新一半旧」。
+            let result = load_modifier_settings().and_then(|settings| {
+                load_switcher_hotkeys().map(|hotkeys| (settings, hotkeys))
+            });
             *modifiers_result().lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
         });
     }
@@ -1907,14 +1909,19 @@ impl SettingsState {
         page.loading = false;
         page.loaded = true;
         match result {
-            Ok(settings) => {
+            Ok((settings, hotkeys)) => {
                 page.draft = ModifierDraft::from_settings(&settings);
                 page.settings = settings;
+                let text = hotkeys.join(", ");
+                page.switcher_current = text.clone();
+                page.switcher = text;
                 page.error = None;
             }
             Err(error) => {
                 page.settings = xime_config::ModifierSettings::default();
                 page.draft = ModifierDraft::default();
+                page.switcher_current = String::new();
+                page.switcher = String::new();
                 page.error = Some(error);
             }
         }
@@ -1931,37 +1938,75 @@ impl SettingsState {
         self.hotkeys.draft.good_old_caps_lock = keep;
     }
 
+    /// 方案选单快捷键原文（只改草稿，应用时才按逗号拆成列表）。
+    pub fn modifier_hotkeys_edit(&mut self, text: String) {
+        self.hotkeys.switcher = text;
+    }
+
     /// 应用修饰键改动：写 `default.custom.yaml` 的 `ascii_composer/*`，再后台部署。
     pub fn apply_modifiers(&mut self) {
         if self.hotkeys.loading {
             return;
         }
         let patch = self.hotkeys.draft.diff(&self.hotkeys.settings);
-        if patch.is_empty() {
+        let hotkeys_changed = self.hotkeys.switcher.trim() != self.hotkeys.switcher_current;
+        if patch.is_empty() && !hotkeys_changed {
             self.show_message("没有改动".to_string());
             return;
         }
+
         let (_, user_dir) = get_data_dirs();
-        match write_modifier_settings(&user_dir, &patch) {
-            Ok(true) => {
-                self.show_message("正在应用…".to_string());
-                self.deploy_after_options_change("修饰键已应用");
+        let mut changed = false;
+        if !patch.is_empty() {
+            match write_modifier_settings(&user_dir, &patch) {
+                Ok(wrote) => changed |= wrote,
+                Err(error) => {
+                    self.show_message(format!("写入修饰键配置失败: {error}"));
+                    return;
+                }
             }
-            Ok(false) => self.show_message("没有改动".to_string()),
-            Err(error) => self.show_message(format!("写入修饰键配置失败: {error}")),
         }
+        if hotkeys_changed {
+            // 逗号分隔的原文 → 列表；空串表示「删掉 patch、回到全局默认」。
+            let list = split_hotkeys(&self.hotkeys.switcher);
+            let result = if list.is_empty() {
+                clear_switcher_hotkeys(&user_dir)
+            } else {
+                write_switcher_hotkeys(&user_dir, &list)
+            };
+            match result {
+                Ok(wrote) => changed |= wrote,
+                Err(error) => {
+                    self.show_message(format!("写入选单快捷键失败: {error}"));
+                    return;
+                }
+            }
+        }
+        if !changed {
+            self.show_message("没有改动".to_string());
+            return;
+        }
+        self.show_message("正在应用…".to_string());
+        self.deploy_after_options_change("按键行为已应用");
     }
 
-    /// 恢复修饰键默认（清掉本工具写过的 6 个键，再部署）。
+    /// 恢复按键行为默认（清掉本工具写过的修饰键与选单快捷键 patch，再部署）。
     pub fn reset_modifiers(&mut self) {
         let (_, user_dir) = get_data_dirs();
-        match clear_modifier_settings(&user_dir) {
-            Ok(true) => {
-                self.show_message("正在恢复默认…".to_string());
-                self.deploy_after_options_change("修饰键已恢复默认");
+        let modifiers = clear_modifier_settings(&user_dir);
+        let hotkeys = clear_switcher_hotkeys(&user_dir);
+        let changed = match (modifiers, hotkeys) {
+            (Ok(a), Ok(b)) => a || b,
+            (Err(error), _) | (_, Err(error)) => {
+                self.show_message(format!("恢复默认失败: {error}"));
+                return;
             }
-            Ok(false) => self.show_message("当前就是默认配置".to_string()),
-            Err(error) => self.show_message(format!("恢复默认失败: {error}")),
+        };
+        if changed {
+            self.show_message("正在恢复默认…".to_string());
+            self.deploy_after_options_change("按键行为已恢复默认");
+        } else {
+            self.show_message("当前就是默认配置".to_string());
         }
     }
 
@@ -7627,8 +7672,6 @@ pub struct SchemaParamsDraft {
     pub page_size: i32,
     pub spelling_hints: bool,
     pub digit_separator: bool,
-    /// 逗号分隔的按键名，例如 `F4` 或 `Control+0, Shift+Control+0`。
-    pub hotkeys: String,
     /// 方案声明了的标量参数（与生效值同序、同键）。
     pub tunables: Vec<(&'static str, xime_config::ParamValue)>,
 }
@@ -7665,7 +7708,6 @@ impl Default for SchemaParamsDraft {
             page_size: DEFAULT_PAGE_SIZE,
             spelling_hints: false,
             digit_separator: false,
-            hotkeys: String::new(),
             tunables: Vec::new(),
         }
     }
@@ -7678,7 +7720,6 @@ impl SchemaParamsDraft {
             page_size: params.page_size.unwrap_or(DEFAULT_PAGE_SIZE),
             spelling_hints: params.spelling_hints_enabled(),
             digit_separator: params.digit_separator_enabled(),
-            hotkeys: params.hotkeys_text(),
             tunables: params.tunables.clone(),
         }
     }
@@ -7706,9 +7747,6 @@ impl SchemaParamsDraft {
         }
         if self.digit_separator != params.digit_separator_enabled() {
             patch.digit_separator_commit = Some(self.digit_separator);
-        }
-        if self.hotkeys.trim() != params.hotkeys_text() {
-            patch.switcher_hotkeys = Some(split_hotkeys(&self.hotkeys));
         }
         // 标量参数：只写和生效值不同的项。
         for (key, want) in &self.tunables {
@@ -7837,13 +7875,17 @@ pub struct HotkeysPageState {
     /// 生效值（全局 `ascii_composer`）。
     pub settings: xime_config::ModifierSettings,
     pub draft: ModifierDraft,
+    /// 方案选单快捷键的生效值（`switcher/hotkeys`，逗号分隔展示）。
+    pub switcher_current: String,
+    /// 方案选单快捷键的草稿。
+    pub switcher: String,
     pub error: Option<String>,
 }
 
 impl HotkeysPageState {
     /// 有没有没应用的改动。
     pub fn is_dirty(&self) -> bool {
-        !self.draft.diff(&self.settings).is_empty()
+        !self.draft.diff(&self.settings).is_empty() || self.switcher.trim() != self.switcher_current
     }
 }
 
@@ -9187,15 +9229,14 @@ mod tests {
 
         draft.page_size = 7;
         draft.spelling_hints = false;
-        draft.hotkeys = "F4, Control+0".into();
         draft.tunables[0].1 = xime_config::ParamValue::Bool(false);
         let patch = draft.diff(&params);
         assert_eq!(patch.page_size, Some(7));
         assert_eq!(patch.spelling_hints, Some(0));
         assert_eq!(patch.digit_separator_commit, None, "没碰的项不写");
-        assert_eq!(
-            patch.switcher_hotkeys,
-            Some(vec!["F4".to_string(), "Control+0".to_string()])
+        assert!(
+            patch.switcher_hotkeys.is_none(),
+            "选单快捷键与修饰键一样归快捷键页"
         );
         assert!(patch.modifiers.is_empty(), "修饰键归快捷键页，不在方案参数里");
         // 只有动过的标量参数进 patch，没动的（码长）不写。
