@@ -2453,10 +2453,34 @@ impl SettingsState {
         std::thread::spawn(move || {
             let outcome = match notify_schema_entries(&schema_id, &query) {
                 Some(result) => SchemaDictTaskResult::Entries { schema_id, result },
-                None => SchemaDictTaskResult::Failed {
-                    schema_id,
-                    reason: "读取方案词表失败（输入法未响应或词库被占用）".to_string(),
-                },
+                // 没有宿主回调（macOS/Linux 的设置程序没有本地服务端口）：直接解析
+                // 码表文件。词表是纯文件内容，不需要引擎参与，宿主回调只是 Windows
+                // 沿用下来的通道。
+                None => {
+                    let (_, user_dir) = get_data_dirs();
+                    match xime_config::read_schema_dict(&user_dir, &schema_id, &query) {
+                        Ok(read) => SchemaDictTaskResult::Entries {
+                            schema_id,
+                            result: SchemaEntriesResult {
+                                dict_name: read.dict_name,
+                                tables: read.tables,
+                                missing: read.missing,
+                                total: read.total,
+                                matched: read.matched,
+                                entries: read
+                                    .entries
+                                    .into_iter()
+                                    .map(|entry| DictEntryRow {
+                                        word: entry.word,
+                                        code: entry.code,
+                                        commits: entry.commits,
+                                    })
+                                    .collect(),
+                            },
+                        },
+                        Err(reason) => SchemaDictTaskResult::Failed { schema_id, reason },
+                    }
+                }
             };
             *SCHEMA_DICT_OUTCOME
                 .lock()

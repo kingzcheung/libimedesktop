@@ -6,6 +6,7 @@ pub mod metadata;
 pub mod p2p_peers;
 pub mod rime_deploy;
 pub mod schema_config;
+pub mod schema_dict;
 pub mod schema_manager;
 pub mod schema_manifest;
 pub mod schema_options;
@@ -37,6 +38,9 @@ pub use schema_manifest::{
     is_protected_release_path, is_trackable_path, is_user_data_path, normalize_package_id,
     package_label, resolve_package_key, same_package_id, FileConflict, PackageEntry, Registry,
     SchemaManifest, UninstallOutcome, BUILTIN_PACKAGE_ID, LOCAL_PACKAGE_ID,
+};
+pub use schema_dict::{
+    read_schema_dict, resolve_dict_name, CodeTable, SchemaDictEntry, SchemaDictRead,
 };
 pub use schema_options::{
     clear_switch_reset, clear_switch_resets, load_schema_options, write_switch_resets,
