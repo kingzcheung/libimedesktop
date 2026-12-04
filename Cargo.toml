@@ -5,7 +5,6 @@ members = [
     "crates/librime",
     "crates/xime-config",
     "crates/xime-rime",
-    "crates/xime-ipc",
     "crates/xime-plugin",
     "crates/xime-lexicon",
     "crates/xime-infer",

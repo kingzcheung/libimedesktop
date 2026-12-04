@@ -35,7 +35,6 @@ XimeYi · XimeYao · Linux 桌面组件 · ximed
 | `librime` | 安全封装：`Session` / `Context` / `Commit` / 按键码 / 用户词典 |
 | `xime-config` | 配置模型、Rime 部署与路径、方案包清单、剪贴板存储、样式配色 |
 | `xime-rime` | 高层 `RimeEngine` 门面（**仅 Windows/XimeYao 在用**；不在 `default-members` 里，macOS 构建不编它。macOS 的 `ximeyi-engine` 是基于 `librime` 的平行实现，两者尚未合并） |
-| `xime-ipc` | 输入法与守护进程的消息类型（**仅 Windows/XimeYao 在用**，同样不在 `default-members` 里） |
 | `xime-setup-lib` | iced 跨平台设置界面（页面按 feature 门控） |
 | `xime-plugin` | QuickJS 插件运行时：`.xipk` 包、manifest、能力白名单、超时熔断 |
 | `xime-lexicon` | 外部词库解析：搜狗 `.scel` / 百度 `.bdict` / fcitx5 libime / 搜狗拼音备份等格式 |
