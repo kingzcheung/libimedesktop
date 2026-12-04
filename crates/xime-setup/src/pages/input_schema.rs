@@ -44,6 +44,7 @@ pub fn view<'a>(settings: &'a SettingsState, colors: &'a ThemeColors) -> Element
             busy_id,
             any_busy,
             settings.market_schema.install_message.as_deref(),
+            settings.input_schema.builtin_restorable,
             colors,
         ),
         #[cfg(windows)]
@@ -566,15 +567,15 @@ fn restore_card<'a>(restoring: bool, any_busy: bool, colors: ThemeColors) -> Ele
         button_disabled(action.label, &colors)
     };
     let status = if restoring {
-        "正在从 market/builtin/ 备份还原，完成后会自动部署…"
+        "正在还原随包内置方案并重新部署…"
     } else {
-        "从 market/builtin/ 备份恢复默认方案（若有第三方方案包，会先提示卸载）"
+        "把方案列表恢复成随应用内置的那套；若有第三方方案包，会先提示卸载"
     };
 
     container(
         row![
             column![
-                text("内置方案已卸载或不完整")
+                text("恢复默认方案")
                     .size(14)
                     .color(colors.foreground),
                 text(status).size(13).color(colors.foreground_muted),
@@ -655,6 +656,7 @@ fn packages_tab<'a>(
     busy_id: Option<&str>,
     any_busy: bool,
     install_message: Option<&str>,
+    builtin_restorable: bool,
     colors: &'a ThemeColors,
 ) -> Element<'a, Message> {
     let imported = crate::state::imported_schema_packages();
@@ -676,7 +678,7 @@ fn packages_tab<'a>(
     });
 
     if rows.is_empty() {
-        return column![
+        let mut empty = column![
             text("还没有下载或导入任何方案包")
                 .size(14)
                 .color(colors.foreground_muted),
@@ -687,8 +689,14 @@ fn packages_tab<'a>(
         .spacing(8)
         .align_x(Alignment::Center)
         .width(Length::Fill)
-        .padding(48)
-        .into();
+        .padding(48);
+        // 一个包都没有的时候更可能正需要「恢复默认方案」，别把入口藏起来。
+        empty = empty.push(restore_card(
+            busy_id == Some(BUILTIN_PACKAGE_ID),
+            any_busy,
+            *colors,
+        ));
+        return empty.into();
     }
 
     let mut list = column![].spacing(8).width(Length::Fill);
@@ -709,6 +717,15 @@ fn packages_tab<'a>(
             colors,
         ));
     }
+    // 「恢复默认方案」：安卓版就在方案包页，这里对齐。常驻显示——卸载第三方
+    // 方案本身**不会**自动还原内置方案（那是用户的决定），要不要回到默认方案
+    // 由这个按钮说了算。点下去若还有第三方方案包，会先弹冲突确认（卸载它们）。
+    let _ = builtin_restorable;
+    list = list.push(restore_card(
+        busy_id == Some(BUILTIN_PACKAGE_ID),
+        any_busy,
+        *colors,
+    ));
     // 安装失败的提示也在这里显示：点「安装」的动作就在本页，错误不该只出现在别处。
     if let Some(msg) = install_message {
         list = list.push(text(msg.to_string()).size(13).color(colors.error));

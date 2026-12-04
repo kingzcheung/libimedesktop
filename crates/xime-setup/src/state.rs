@@ -3057,8 +3057,11 @@ impl SettingsState {
         std::thread::spawn(|| {
             let result = (|| -> anyhow::Result<usize> {
                 let manifest = schema_manifest().map_err(|e| anyhow::anyhow!(e))?;
+                // 以 app 包里的 SharedSupport/rime 为权威来源还原：`market/builtin/`
+                // 备份可能只残留 lua/opencc（实测如此），只从备份还原等于什么都没装。
+                let (shared_dir, _) = get_data_dirs();
                 let restored = manifest
-                    .restore_builtin_package()
+                    .restore_builtin_package_with_seeds(&[shared_dir])
                     .map_err(|e| anyhow::anyhow!(e))?;
                 manifest
                     .set_builtin_removed(false)
@@ -3775,7 +3778,11 @@ fn load_schema_snapshot() -> SchemaSnapshot {
                 .get(BUILTIN_PACKAGE_ID)
                 .map(|entry| entry.files.iter().any(|f| f.ends_with(".schema.yaml")))
                 .unwrap_or(false);
-            let builtin_has_schema = builtin_in_user_dir || shared_has_schema;
+            // 「内置方案已安装」只看**用户目录**：随包方案永远躺在 app 包的
+            // SharedSupport/rime 里（那是还原时的种子源），把它算成「已安装」
+            // 会让 builtin_restorable 恒为 false —— 表现就是卸载第三方方案之后
+            // 根本找不到「恢复默认方案」的入口。
+            let builtin_installed = builtin_in_user_dir;
             // 内置方案文件进了用户目录才有得清理；但随包方案同时还在共享目录
             // 里，删掉用户目录的副本清不掉它们（方案列表照样会读共享目录），
             // 那种情况下不提供这个动作，免得点了没反应。
@@ -3786,7 +3793,8 @@ fn load_schema_snapshot() -> SchemaSnapshot {
                 .builtin_backup_files()
                 .iter()
                 .any(|file| file.ends_with(".schema.yaml"));
-            builtin_restorable = !builtin_has_schema && backup_has_schema;
+            // 备份目录没了也能还原：回落到随包数据重新种一遍（见 start_builtin_restore）。
+            builtin_restorable = !builtin_installed && (backup_has_schema || shared_has_schema);
         }
     }
 
@@ -8505,8 +8513,9 @@ fn apply_restored_builtin_schema_list(manifest: &SchemaManifest) -> anyhow::Resu
 /// 卸载方案包（对齐安卓 `uninstallWithManifest`）：无主文件先归内置方案包 →
 /// 逐文件按 claimedBy 判断（共享文件保留，不误删内置/他人文件）→ 清理衍生产物 →
 /// 启用列表移除该包名下全部方案 → 可选重新部署并通知宿主热载。
-/// 用户主动卸载（`deploy = true`）且这是最后一个方案来源时，从备份自动还原
-/// 内置方案包——「卸载第三方方案」即恢复默认方案。
+/// **卸载不会自动还原内置方案**：用户可能只是想先卸掉再装别的。要不要回到
+/// 默认方案由用户在「方案包」页显式点「恢复默认方案」决定（对齐安卓的
+/// 「让用户选」而不是替他做主）。
 ///
 /// `deploy = false` 供「先卸载冲突方案包再安装/还原」流程使用（安装流程统一部署一次，
 /// 避免多次数秒级部署）。
@@ -8530,28 +8539,9 @@ fn do_uninstall(schema_id: &str, deploy: bool) -> anyhow::Result<()> {
         .into_iter()
         .filter(|id| !removed.iter().any(|r| r == id))
         .collect();
-    if remaining.is_empty() && deploy {
-        // 启用列表清空 = 卸掉了最后一个方案来源：从备份还原内置方案包。
-        // 注册表里还有其他市场包时不还原（避免混装——它们的方案只是未启用）；
-        // 没有备份时走下方回退。
-        let other_market_packages = nonempty_packages(&manifest.load_registry())
-            .into_iter()
-            .any(|pkg| pkg != BUILTIN_PACKAGE_ID && pkg != LOCAL_PACKAGE_ID);
-        if !manifest.is_builtin_removed()
-            && !other_market_packages
-            && manifest.restore_builtin_package().is_ok()
-        {
-            let files = manifest
-                .load_registry()
-                .get(BUILTIN_PACKAGE_ID)
-                .map(|e| e.files.clone())
-                .unwrap_or_default();
-            // 整包启用（默认方案置顶），与安装/还原语义一致：只启用一个的话
-            // 内置包内其余方案没有 build 产物，切换时会被判「未部署」。
-            let default_id = restored_default_schema_id(&files);
-            remaining = package_schema_ids(files.iter().map(String::as_str), default_id.as_deref());
-        }
-    }
+    // 卸载后启用列表若清空，不再偷偷把内置方案装回去：那是用户的决定，页面上
+    // 有「恢复默认方案」按钮。这里只保证 schema_list 不会变成一个指向已删方案的
+    // 空壳（rime 拿到空列表会异常），所以回落到「仍然存在的方案」。
     if remaining.is_empty() {
         // 启用列表清空：回退到仍存在的方案，避免 rime 因 schema_list 为空异常。
         remaining = manager

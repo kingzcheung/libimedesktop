@@ -703,34 +703,59 @@ impl SchemaManifest {
 
     /// 从 `market/builtin/` 备份还原内置方案包（卸载内置方案后可一键恢复）。
     pub fn restore_builtin_package(&self) -> Result<usize, String> {
-        let backup = self.builtin_backup_dir();
-        if !backup.is_dir() {
-            return Err("没有内置方案备份（market/builtin/ 不存在）".to_string());
+        self.restore_builtin_package_with_seeds(&[])
+    }
+
+    /// 还原内置方案包，备份不全时用 `seed_dirs`（app 包里的 `SharedSupport/rime`）补齐。
+    ///
+    /// 为什么需要 seed：`market/builtin/` 只是**备份**，内容随历史操作变化——实测
+    /// 用户目录里的内置方案被清掉之后，备份里可能只剩 `lua/`、`opencc/` 这些附属
+    /// 文件，`*.schema.yaml` 一个都没有。只从备份还原等于什么都没装回去，用户看到
+    /// 的就是「没有内置方案可用」。所以以 seed 目录为**权威来源**：同名文件优先取
+    /// seed，seed 里没有的（用户在备份里留存的旧文件）再取备份。
+    pub fn restore_builtin_package_with_seeds(&self, seed_dirs: &[PathBuf]) -> Result<usize, String> {
+        // 先把可用的来源收集起来：rel -> 实际文件路径（seed 优先）。
+        let mut sources: BTreeMap<String, PathBuf> = BTreeMap::new();
+        for dir in seed_dirs {
+            if !dir.is_dir() {
+                continue;
+            }
+            for rel in collect_files_in(dir)? {
+                if is_trackable_path(&rel) && !sources.contains_key(&rel) {
+                    let path = dir.join(&rel);
+                    sources.insert(rel, path);
+                }
+            }
         }
-        let files = collect_files_in(&backup)?;
-        if files.is_empty() {
-            return Err("内置方案备份为空".to_string());
+        let backup = self.builtin_backup_dir();
+        if backup.is_dir() {
+            for rel in collect_files_in(&backup)? {
+                if is_trackable_path(&rel) && !sources.contains_key(&rel) {
+                    let path = backup.join(&rel);
+                    sources.insert(rel, path);
+                }
+            }
+        }
+        if sources.is_empty() {
+            return Err("没有可用的内置方案文件（备份与随包数据都为空）".to_string());
         }
 
         let mut targets = Vec::new();
-        for rel in files {
-            if !is_trackable_path(&rel) {
-                continue;
-            }
-            let src = backup.join(&rel);
-            let dest = self.rime_dir.join(&rel);
+        for (rel, src) in &sources {
+            let dest = self.rime_dir.join(rel);
             if let Some(parent) = dest.parent() {
                 std::fs::create_dir_all(parent)
                     .map_err(|e| format!("创建目录失败 {}: {}", parent.display(), e))?;
             }
-            std::fs::copy(&src, &dest).map_err(|e| format!("还原 {} 失败: {}", rel, e))?;
-            targets.push((rel, sha256_file(&dest).unwrap_or_default()));
-        }
-        if targets.is_empty() {
-            return Err("内置方案备份为空".to_string());
+            std::fs::copy(src, &dest).map_err(|e| format!("还原 {rel} 失败: {e}"))?;
+            targets.push((rel.clone(), sha256_file(&dest).unwrap_or_default()));
         }
         self.register_package(BUILTIN_PACKAGE_ID, &targets)?;
-        tracing::info!("已从 market/builtin/ 还原 {} 个内置方案文件", targets.len());
+        tracing::info!(
+            "已还原 {} 个内置方案文件（seed 目录 {} 个）",
+            targets.len(),
+            seed_dirs.len()
+        );
         Ok(targets.len())
     }
 
