@@ -522,9 +522,15 @@ impl RimeEngine {
 
 impl Drop for RimeEngine {
     fn drop(&mut self) {
-        if self.initialized {
-            finalize();
-        }
+        // **不能在这里 finalize()。**
+        //
+        // `finalize()` 销毁的是整个 librime 实例，不是某个会话：多会话宿主
+        // （macOS/IMK 每个输入上下文一个 RimeEngine）里，关掉一个输入框就会把
+        // 别人正在用的运行时一起拆掉，之后 `create_session()` 直接失败
+        // （实测：e2e 里第一个测试结束、第二个测试建会话报 SessionCreateFailed）。
+        //
+        // 会话本身的回收由 `Session` 的 Drop 负责；进程退出时 librime 由静态
+        // 析构收尾，不需要我们显式 finalize。
     }
 }
 
