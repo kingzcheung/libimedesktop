@@ -276,6 +276,44 @@ fn params_card<'a>(page: &'a SchemaOptionsPageState, colors: &ThemeColors) -> El
         &colors,
     ));
 
+    // 方案声明了的标量参数（没声明的不显示：改一个方案根本不读的键只会误导）。
+    for (key, value) in &draft.tunables {
+        let Some((label, hint)) = tunable_labels(key) else {
+            continue;
+        };
+        let changed = patch.tunables.iter().any(|(k, _)| k == key);
+        let control: Element<'a, Message> = match value {
+            xime_config::ParamValue::Bool(on) => row![
+                text(if *on { "开" } else { "关" })
+                    .size(12)
+                    .color(colors.foreground_muted),
+                switch(*on, &colors, move |checked| {
+                    Message::SchemaTunableSet(key, xime_config::ParamValue::Bool(checked))
+                }),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .into(),
+            xime_config::ParamValue::Int(number) => number_input(
+                *number as f64,
+                1.0,
+                9.0,
+                1.0,
+                &colors,
+                move |v| Message::SchemaTunableSet(key, xime_config::ParamValue::Int(v as i64)),
+            ),
+            xime_config::ParamValue::Float(number) => number_input(
+                *number,
+                0.1,
+                5.0,
+                0.1,
+                &colors,
+                move |v| Message::SchemaTunableSet(key, xime_config::ParamValue::Float(v)),
+            ),
+        };
+        list = list.push(param_row(label, hint, control, changed, &colors));
+    }
+
     let card = container(list)
         .width(Length::Fill)
         .style(move |_| card_style(&colors));
@@ -290,6 +328,45 @@ fn params_card<'a>(page: &'a SchemaOptionsPageState, colors: &ThemeColors) -> El
     .spacing(6)
     .width(Length::Fill)
     .into()
+}
+
+/// 标量参数的显示名与说明（键名由 [`xime_config::TUNABLE_PARAMS`] 决定）。
+fn tunable_labels(key: &str) -> Option<(&'static str, &'static str)> {
+    Some(match key {
+        "translator/enable_user_dict" => (
+            "用户词典与调频",
+            "translator/enable_user_dict · 记住你选过的词，按使用频率调整候选顺序",
+        ),
+        "translator/enable_sentence" => (
+            "自动造句",
+            "translator/enable_sentence · 把连续输入按整句切分猜候选",
+        ),
+        "translator/enable_completion" => (
+            "逐键提示",
+            "translator/enable_completion · 码没打完就提前给出可能的字",
+        ),
+        "translator/enable_word_completion" => (
+            "长词补全",
+            "translator/enable_word_completion · 超长词条自动补全（librime ≥ 1.11.2）",
+        ),
+        "translator/always_show_comments" => (
+            "始终显示注释",
+            "translator/always_show_comments · 拼音/编码注释一直显示，不随输入框收敛",
+        ),
+        "translator/initial_quality" => (
+            "出字优先级",
+            "translator/initial_quality · 该翻译器候选的初始权重，越大越靠前",
+        ),
+        "speller/max_code_length" => (
+            "码长上限",
+            "speller/max_code_length · 超过这个码长直接顶字上屏",
+        ),
+        "speller/auto_select" => (
+            "唯一候选自动上屏",
+            "speller/auto_select · 只剩一个候选时不用按空格",
+        ),
+        _ => return None,
+    })
 }
 
 /// 每页候选数的加减控件（1–10）。

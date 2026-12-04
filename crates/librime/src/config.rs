@@ -125,6 +125,22 @@ impl Config {
         Some(value != 0)
     }
 
+    /// 读浮点数（YAML 的 `1.2`）。
+    pub fn get_double(&self, key: &str) -> Option<f64> {
+        let api = get_api();
+        if api.is_null() {
+            return None;
+        }
+        let f = unsafe { (*api).config_get_double }?;
+        let key_c = CString::new(key).ok()?;
+        let mut cfg = self.handle();
+        let mut value: f64 = 0.0;
+        if unsafe { f(&mut cfg, key_c.as_ptr(), &mut value) } == 0 {
+            return None;
+        }
+        Some(value)
+    }
+
     /// 列表长度。键不存在或不是列表时返回 0。
     pub fn list_len(&self, key: &str) -> usize {
         let api = get_api();

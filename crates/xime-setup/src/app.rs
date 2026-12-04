@@ -256,6 +256,9 @@ pub fn update(state: &mut SettingsApp, message: Message) -> Task<Message> {
         Message::SchemaHotkeysChanged(text) => {
             state.settings.schema_hotkeys_edit(text);
         }
+        Message::SchemaTunableSet(key, value) => {
+            state.settings.schema_tunable_set(key, value);
+        }
         Message::ModifierSet(key, action) => {
             state.settings.modifier_set(key, action);
         }
@@ -577,41 +580,6 @@ pub fn update(state: &mut SettingsApp, message: Message) -> Task<Message> {
         #[cfg(feature = "clipboard-page")]
         Message::QuickSendNextPage => {
             state.settings.quick_send.next_page();
-        }
-        #[cfg(feature = "clipboard-page")]
-        Message::ServerStart => match state.settings.clipboard.spawn_server() {
-            Ok(()) => {}
-            Err(e) => state.settings.show_message(e),
-        },
-        #[cfg(feature = "clipboard-page")]
-        Message::ServerStop => {
-            state.settings.clipboard.stop_server();
-        }
-        #[cfg(feature = "clipboard-page")]
-        Message::ServerRestart => {
-            state.settings.clipboard.stop_server();
-            match state.settings.clipboard.spawn_server() {
-                Ok(()) => {}
-                Err(e) => state.settings.show_message(e),
-            }
-        }
-        #[cfg(feature = "clipboard-page")]
-        Message::ServerAddrChanged(v) => {
-            state.settings.clipboard.server_addr = v;
-        }
-        #[cfg(feature = "clipboard-page")]
-        Message::ServerUsernameChanged(v) => {
-            state.settings.clipboard.username = v;
-        }
-        #[cfg(feature = "clipboard-page")]
-        Message::ServerPasswordChanged(v) => {
-            state.settings.clipboard.password = v;
-        }
-        #[cfg(feature = "clipboard-page")]
-        Message::OpenSyncDataDir => {
-            let dir = std::path::PathBuf::from(&state.settings.clipboard.data_dir);
-            std::fs::create_dir_all(&dir).ok();
-            open_directory(&dir);
         }
         #[cfg(feature = "backup-page")]
         Message::BackupUrlChanged(v) => {

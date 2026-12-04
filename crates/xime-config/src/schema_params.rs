@@ -28,7 +28,7 @@ use librime::Config;
 pub const GLOBAL_CONFIG_STEM: &str = "default";
 
 /// 方案参数的生效值。
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct SchemaParams {
     /// 每页候选数（`menu/page_size`）。
     pub page_size: Option<i32>,
@@ -41,6 +41,62 @@ pub struct SchemaParams {
     pub switcher_hotkeys: Vec<String>,
     /// 修饰键行为（`ascii_composer/*`，全局）。
     pub modifiers: ModifierSettings,
+    /// 一组「标量参数」的生效值，按 [`TUNABLE_PARAMS`] 的顺序。
+    ///
+    /// 只放进方案真的声明了的键：方案没写 `enable_user_dict` 时界面不显示这一项，
+    /// 免得让用户以为自己改了会生效（实际读的是 librime 的内置默认）。
+    pub tunables: Vec<(&'static str, ParamValue)>,
+}
+
+/// 一个「标量参数」的类型。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParamKind {
+    Bool,
+    Int,
+    Float,
+}
+
+/// 「选项」页可调的标量参数表（键、类型）。顺序即界面顺序。
+///
+/// 只收**方案级、标量、语义稳定**的项：列表类（`preedit_format`、`key_binder/bindings`）
+/// 与路径类（`dictionary`、`user_dict`）不适合按行改 patch，见 DECISIONS D44。
+pub const TUNABLE_PARAMS: &[(&str, ParamKind)] = &[
+    ("translator/enable_user_dict", ParamKind::Bool),
+    ("translator/enable_sentence", ParamKind::Bool),
+    ("translator/enable_completion", ParamKind::Bool),
+    ("translator/enable_word_completion", ParamKind::Bool),
+    ("translator/always_show_comments", ParamKind::Bool),
+    ("translator/initial_quality", ParamKind::Float),
+    ("speller/max_code_length", ParamKind::Int),
+    ("speller/auto_select", ParamKind::Bool),
+];
+
+/// 一个标量参数的值。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ParamValue {
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+}
+
+impl ParamValue {
+    /// 写进 patch 的文本形式（YAML 标量）。
+    pub fn to_patch_text(self) -> String {
+        match self {
+            Self::Bool(value) => if value { "true" } else { "false" }.to_string(),
+            Self::Int(value) => value.to_string(),
+            // `1.2` 这类值保持一位小数就够；用 `{}` 会丢成 `1`。
+            Self::Float(value) => format!("{value}"),
+        }
+    }
+
+    pub fn kind(self) -> ParamKind {
+        match self {
+            Self::Bool(_) => ParamKind::Bool,
+            Self::Int(_) => ParamKind::Int,
+            Self::Float(_) => ParamKind::Float,
+        }
+    }
 }
 
 /// 修饰键相关配置（全局 `default.yaml` 的 `ascii_composer` 段）。
@@ -128,6 +184,8 @@ pub struct SchemaParamsPatch {
     pub switcher_hotkeys: Option<Vec<String>>,
     /// 修饰键行为（全局 `ascii_composer/*`）。
     pub modifiers: ModifierSettings,
+    /// 标量参数（键 → 已格式化的 patch 文本）。
+    pub tunables: Vec<(&'static str, String)>,
 }
 
 impl SchemaParamsPatch {
@@ -137,6 +195,7 @@ impl SchemaParamsPatch {
             && self.digit_separator_commit.is_none()
             && self.switcher_hotkeys.is_none()
             && self.modifiers.is_empty()
+            && self.tunables.is_empty()
     }
 }
 
@@ -161,6 +220,7 @@ pub fn load_schema_params(schema_id: &str) -> Result<SchemaParams, String> {
         modifiers: global
             .map(|config| read_modifier_settings(&config))
             .unwrap_or_default(),
+        tunables: read_tunables(&schema),
     })
 }
 
@@ -187,6 +247,9 @@ pub fn write_schema_params(
     if let Some(commit) = patch.digit_separator_commit {
         let action = if commit { "commit" } else { "noop" };
         schema_updates.push(("punctuator/digit_separator_action", action.to_string()));
+    }
+    for (key, value) in &patch.tunables {
+        schema_updates.push((key, value.clone()));
     }
     let mut changed = write_patch_values(user_dir, schema_id, &schema_updates)?;
 
@@ -249,13 +312,29 @@ fn read_modifier_settings(config: &Config) -> ModifierSettings {
     }
 }
 
+/// 读方案里声明了的标量参数（没声明的直接跳过，界面就不显示）。
+fn read_tunables(config: &Config) -> Vec<(&'static str, ParamValue)> {
+    TUNABLE_PARAMS
+        .iter()
+        .filter_map(|(key, kind)| {
+            let value = match kind {
+                ParamKind::Bool => config.get_bool(key).map(ParamValue::Bool),
+                ParamKind::Int => config.get_int(key).map(|v| ParamValue::Int(v as i64)),
+                ParamKind::Float => config.get_double(key).map(ParamValue::Float),
+            }?;
+            Some((*key, value))
+        })
+        .collect()
+}
+
 /// 清掉本工具写过的方案参数（= 全部回到方案/全局自带的默认值）。
 pub fn clear_schema_params(user_dir: &Path, schema_id: &str) -> Result<bool, String> {
-    let schema_keys = [
+    let mut schema_keys = vec![
         "menu/page_size",
         "translator/spelling_hints",
         "punctuator/digit_separator_action",
     ];
+    schema_keys.extend(TUNABLE_PARAMS.iter().map(|(key, _)| *key));
     let mut changed = clear_patch_values(user_dir, schema_id, &schema_keys)?;
     let mut global_keys = MODIFIER_KEYS.to_vec();
     global_keys.push("switcher/hotkeys");
@@ -380,6 +459,44 @@ mod tests {
 
         assert!(clear_schema_params(&dir, "rime_ice").unwrap());
         assert!(!dir.join("default.custom.yaml").exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn param_value_formats_like_yaml() {
+        assert_eq!(ParamValue::Bool(true).to_patch_text(), "true");
+        assert_eq!(ParamValue::Bool(false).to_patch_text(), "false");
+        assert_eq!(ParamValue::Int(4).to_patch_text(), "4");
+        // 浮点不能写成 `1`，否则 patched 回去会被当成整数（librime 仍接受，
+        // 但用户再打开会看到 1 而不是 1.2）。
+        assert_eq!(ParamValue::Float(1.2).to_patch_text(), "1.2");
+        assert_eq!(ParamValue::Float(1.0).to_patch_text(), "1");
+    }
+
+    #[test]
+    fn tunable_patch_writes_and_clears() {
+        let dir = std::env::temp_dir().join(format!(
+            "xime-tunables-{}-{:?}",
+            std::process::id(),
+            std::time::SystemTime::now()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let patch = SchemaParamsPatch {
+            tunables: vec![
+                ("translator/enable_user_dict", "false".to_string()),
+                ("speller/max_code_length", "5".to_string()),
+            ],
+            ..Default::default()
+        };
+        assert!(write_schema_params(&dir, "rime_ice", &patch).unwrap());
+        let text = std::fs::read_to_string(dir.join("rime_ice.custom.yaml")).unwrap();
+        assert!(text.contains("translator/enable_user_dict: false"), "{text}");
+        assert!(text.contains("speller/max_code_length: 5"), "{text}");
+
+        assert!(clear_schema_params(&dir, "rime_ice").unwrap());
+        assert!(!dir.join("rime_ice.custom.yaml").exists());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -18,10 +18,10 @@ XimeYi · XimeYao · Linux 桌面组件 · ximed
                       │
 ┌─────────────────────▼─────────────────────┐
 │ libximecore                               │
-│  librime-sys2 → librime → xime-rime       │
-│  xime-config   xime-ipc   xime-setup-lib  │
+│  librime-sys2 → librime                   │
+│  xime-config   xime-setup-lib             │
 │  xime-plugin   xime-infer   xime-lexicon  │
-│  xime-sync-store → service → server       │
+│  xime-speech-service → xime-speechd       │
 └─────────────────────┬─────────────────────┘
                       ▼
               librime (submodule) + rime-lua
@@ -33,20 +33,15 @@ XimeYi · XimeYao · Linux 桌面组件 · ximed
 | --- | --- |
 | `librime-sys2` | librime 原始 FFI 绑定与构建脚本（优先 pkg-config，否则 CMake 编译子模块） |
 | `librime` | 安全封装：`Session` / `Context` / `Commit` / 按键码 / 用户词典 |
-| `xime-rime` | 高层门面 `RimeEngine`：候选、组装串、状态 |
 | `xime-config` | 配置模型、Rime 部署与路径、方案包清单、剪贴板存储、样式配色 |
-| `xime-ipc` | 输入法进程与后台守护的消息类型、`DaemonClient` trait |
 | `xime-setup-lib` | iced 跨平台设置界面（页面按 feature 门控） |
 | `xime-plugin` | QuickJS 插件运行时：`.xipk` 包、manifest、能力白名单、超时熔断 |
 | `xime-lexicon` | 外部词库解析：搜狗 `.scel` / 百度 `.bdict` / fcitx5 libime / 搜狗拼音备份等格式 |
 | `xime-infer` | 基于 candle 的本地模型推理：笔画手写识别、Qwen3-ASR / Fun-ASR-Nano / Whisper 语音识别（CPU / Metal / CUDA，按 feature 分包） |
 | `xime-speech-service` | 本地语音识别服务内核：模型目录、会话状态机、录音、Unix socket 协议 |
 | `xime-speechd` | 语音守护进程入口（独立进程持有模型与麦克风） |
-| `xime-sync-store` | 同步存储后端（本地、历史） |
-| `xime-sync-service` | 同步业务逻辑（幂等写入、事件序号） |
-| `xime-sync-server` | HTTP / WS / SSE 同步服务端、TLS、鉴权 |
 
-`xime-p2p` 与 `xime-sync-domain` 位于独立仓 [libximep2p](https://github.com/ximeiorg/libximep2p)，以 git 依赖（固定 rev）引用。
+`xime-p2p`（以及已停用的 `xime-sync-domain`）位于独立仓 [libximep2p](https://github.com/ximeiorg/libximep2p)，以 git 依赖（固定 rev）引用。
 
 ## 构建
 

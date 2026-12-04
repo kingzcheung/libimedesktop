@@ -795,6 +795,8 @@ pub enum Message {
     SchemaParamDigitSeparator(bool),
     /// 输入方案页「选项」tab：方案选单快捷键输入框。
     SchemaHotkeysChanged(String),
+    /// 输入方案页「选项」tab：某个标量参数（键，值）。
+    SchemaTunableSet(&'static str, xime_config::ParamValue),
     /// 快捷键页：修饰键的切换动作。
     ModifierSet(ModifierKey, String),
     /// 快捷键页：Caps Lock 是否保留系统原有大小写行为。
@@ -958,20 +960,6 @@ pub enum Message {
     QuickSendPrevPage,
     #[cfg(feature = "clipboard-page")]
     QuickSendNextPage,
-    #[cfg(feature = "clipboard-page")]
-    ServerStart,
-    #[cfg(feature = "clipboard-page")]
-    ServerStop,
-    #[cfg(feature = "clipboard-page")]
-    ServerRestart,
-    #[cfg(feature = "clipboard-page")]
-    ServerAddrChanged(String),
-    #[cfg(feature = "clipboard-page")]
-    ServerUsernameChanged(String),
-    #[cfg(feature = "clipboard-page")]
-    ServerPasswordChanged(String),
-    #[cfg(feature = "clipboard-page")]
-    OpenSyncDataDir,
     /// 剪贴板同步：切换同步方式（0 关闭 / 1 同步插件 / 2 局域网直连）。
     #[cfg(feature = "clipboard-page")]
     SyncModeChanged(usize),
@@ -1262,7 +1250,6 @@ pub struct SettingsState {
     #[cfg(feature = "pair-page")]
     pub pair: PairState,
     #[cfg(feature = "clipboard-page")]
-    pub clipboard: ClipboardState,
     #[cfg(feature = "clipboard-page")]
     pub sync_plugin: SyncPluginUiState,
     /// 剪贴板历史（clipboard_history.json，server 持久化、设置页展示/清空）。
@@ -1327,7 +1314,6 @@ impl SettingsState {
             #[cfg(feature = "pair-page")]
             pair: PairState::default(),
             #[cfg(feature = "clipboard-page")]
-            clipboard: ClipboardState::default(),
             #[cfg(feature = "clipboard-page")]
             sync_plugin: SyncPluginUiState::default(),
             #[cfg(feature = "clipboard-page")]
@@ -1853,8 +1839,7 @@ impl SettingsState {
     }
 
     /// 参数区：每页候选数（`menu/page_size`，只改草稿）。
-    pub fn schema_param_page_size(&mut self, value: i32) {
-        self.input_schema.options.param_draft.page_size = value.clamp(1, 10);
+    pub fn schema_param_page_size(&mut self, value: i32) {        self.input_schema.options.param_draft.page_size = value.clamp(1, 10);
     }
 
     /// 参数区：候选词拼音提示（`translator/spelling_hints`，只改草稿）。
@@ -1870,6 +1855,14 @@ impl SettingsState {
     /// 参数区：方案选单快捷键原文（只改草稿，应用时才按逗号拆成列表）。
     pub fn schema_hotkeys_edit(&mut self, text: String) {
         self.input_schema.options.param_draft.hotkeys = text;
+    }
+
+    /// 参数区：某个标量参数（只改草稿，点「应用」才落盘）。
+    pub fn schema_tunable_set(&mut self, key: &str, value: xime_config::ParamValue) {
+        let draft = &mut self.input_schema.options.param_draft;
+        if let Some(slot) = draft.tunables.iter_mut().find(|(k, _)| *k == key) {
+            slot.1 = value;
+        }
     }
 
     // ---- 快捷键页：修饰键（全局 ascii_composer） ----
@@ -2330,7 +2323,6 @@ impl SettingsState {
         self.poll_download_progress();
         self.expire_install_messages();
         #[cfg(feature = "clipboard-page")]
-        self.clipboard.poll();
         #[cfg(feature = "clipboard-page")]
         self.sync_plugin.poll();
         // 停在「选项」tab 却没数据（刚部署完 / 上次被部署挡回）→ 补读。
@@ -4547,221 +4539,6 @@ fn parse_pair_addr(input: &str) -> Option<std::net::SocketAddr> {
     None
 }
 
-#[cfg(feature = "clipboard-page")]
-pub struct ClipboardState {
-    /// 同步服务器配置文件（~/.config/xime/xime-sync.toml）。
-    pub config_path: std::path::PathBuf,
-    /// 监听地址（server.addr）。
-    pub server_addr: String,
-    /// 认证用户名（auth.username）。
-    pub username: String,
-    /// 认证密码（auth.password，写入配置文件，权限 0600）。
-    pub password: String,
-    /// 数据目录（server.data_dir）。
-    pub data_dir: String,
-    /// 服务器子进程是否运行。
-    pub running: bool,
-    /// 最近一次操作的状态消息。
-    pub status_message: Option<String>,
-    /// 服务器子进程句柄（仅启动后持有）。
-    child: Option<std::process::Child>,
-}
-
-/// 设置程序管理的 server 配置片段（字段名与 xime-sync-server 配置对齐，
-/// 其余字段由 server 用内嵌默认值补全）。
-#[cfg(feature = "clipboard-page")]
-#[derive(Default, serde::Serialize, serde::Deserialize)]
-struct SyncConfigFile {
-    #[serde(default)]
-    server: SyncServerSection,
-    #[serde(default)]
-    auth: SyncAuthSection,
-}
-
-#[cfg(feature = "clipboard-page")]
-#[derive(Default, serde::Serialize, serde::Deserialize)]
-struct SyncServerSection {
-    addr: Option<String>,
-    data_dir: Option<String>,
-}
-
-#[cfg(feature = "clipboard-page")]
-#[derive(Default, serde::Serialize, serde::Deserialize)]
-struct SyncAuthSection {
-    username: Option<String>,
-    password: Option<String>,
-}
-
-#[cfg(feature = "clipboard-page")]
-impl Default for ClipboardState {
-    fn default() -> Self {
-        Self::load()
-    }
-}
-
-#[cfg(feature = "clipboard-page")]
-impl Clone for ClipboardState {
-    fn clone(&self) -> Self {
-        Self {
-            config_path: self.config_path.clone(),
-            server_addr: self.server_addr.clone(),
-            username: self.username.clone(),
-            password: self.password.clone(),
-            data_dir: self.data_dir.clone(),
-            running: self.running,
-            status_message: self.status_message.clone(),
-            child: None,
-        }
-    }
-}
-
-#[cfg(feature = "clipboard-page")]
-impl ClipboardState {
-    pub fn load() -> Self {
-        let config_path = sync_config_path();
-        let mut st = Self {
-            config_path,
-            server_addr: "0.0.0.0:8443".to_string(),
-            username: "xime".to_string(),
-            password: String::new(),
-            data_dir: sync_data_dir().to_string_lossy().into_owned(),
-            running: false,
-            status_message: None,
-            child: None,
-        };
-        st.read_config();
-        st
-    }
-
-    /// 从配置文件读取已有设置（缺失走默认值）。
-    fn read_config(&mut self) {
-        let Ok(content) = std::fs::read_to_string(&self.config_path) else {
-            return;
-        };
-        let Ok(cfg) = toml::from_str::<SyncConfigFile>(&content) else {
-            return;
-        };
-        if let Some(addr) = cfg.server.addr {
-            self.server_addr = addr;
-        }
-        if let Some(dir) = cfg.server.data_dir {
-            self.data_dir = dir;
-        }
-        if let Some(u) = cfg.auth.username {
-            self.username = u;
-        }
-        if let Some(p) = cfg.auth.password {
-            self.password = p;
-        }
-    }
-
-    /// 保存配置到配置文件（0600 权限，密码明文仅本地可读）。
-    fn write_config(&self) -> Result<(), String> {
-        let cfg = SyncConfigFile {
-            server: SyncServerSection {
-                addr: Some(self.server_addr.clone()),
-                data_dir: Some(self.data_dir.clone()),
-            },
-            auth: SyncAuthSection {
-                username: Some(self.username.clone()),
-                password: Some(self.password.clone()),
-            },
-        };
-        let content = toml::to_string(&cfg).map_err(|e| e.to_string())?;
-        let parent = self.config_path.parent().ok_or("配置目录无效")?;
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        // 含明文密码：必须 0600 一步创建——先 0644 写入再补 chmod 存在同机
-        // 其他用户可读的窗口。
-        #[cfg(unix)]
-        {
-            use std::io::Write;
-            use std::os::unix::fs::OpenOptionsExt;
-            let mut f = std::fs::OpenOptions::new()
-                .create(true)
-                .write(true)
-                .truncate(true)
-                .mode(0o600)
-                .open(&self.config_path)
-                .map_err(|e| e.to_string())?;
-            f.write_all(content.as_bytes()).map_err(|e| e.to_string())?;
-        }
-        #[cfg(not(unix))]
-        {
-            std::fs::write(&self.config_path, content).map_err(|e| e.to_string())?;
-        }
-        Ok(())
-    }
-
-    /// 启动 xime-sync-server 子进程（派生独立进程，不随设置窗口关闭）。
-    ///
-    /// 密码为空时自动生成随机密码并持久化到配置（零配置启动，同 ximed 行为）。
-    pub fn spawn_server(&mut self) -> Result<(), String> {
-        if self.running {
-            return Ok(());
-        }
-        if self.password.is_empty() {
-            self.password = random_password();
-            self.status_message = Some("已生成随机密码，客户端请使用设置页显示的密码".to_string());
-        }
-        self.write_config()?;
-        let bin = std::env::var("XIME_SYNC_SERVER_BIN").unwrap_or_else(|_| {
-            // 优先级：环境变量 > 设置程序同级目录（打包进 bundle）> ~/.local/bin > PATH
-            let mut sibling = None;
-            if let Ok(exe) = std::env::current_exe() {
-                if let Some(dir) = exe.parent() {
-                    let candidate = dir.join("xime-sync-server");
-                    if candidate.exists() {
-                        sibling = Some(candidate.to_string_lossy().into_owned());
-                    }
-                }
-            }
-            sibling.unwrap_or_else(|| {
-                let home = std::env::var("HOME").unwrap_or_default();
-                let candidate = std::path::PathBuf::from(&home).join(".local/bin/xime-sync-server");
-                if candidate.exists() {
-                    candidate.to_string_lossy().into_owned()
-                } else {
-                    "xime-sync-server".to_string()
-                }
-            })
-        });
-        let child = std::process::Command::new(&bin)
-            .arg("--config")
-            .arg(&self.config_path)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .map_err(|e| format!("启动同步服务器失败: {e}"))?;
-        let pid = child.id();
-        self.running = true;
-        self.child = Some(child);
-        self.status_message = Some(format!("服务器已启动 (PID {pid})"));
-        Ok(())
-    }
-
-    /// 停止服务器子进程。
-    pub fn stop_server(&mut self) {
-        if let Some(mut child) = self.child.take() {
-            let _ = child.kill();
-            let _ = child.wait();
-            self.running = false;
-            self.status_message = Some("服务器已停止".to_string());
-        }
-    }
-
-    /// 轮询子进程状态（外部崩溃/被手动结束后更新 UI）。
-    pub fn poll(&mut self) {
-        if let Some(child) = &mut self.child {
-            if let Ok(Some(status)) = child.try_wait() {
-                self.running = false;
-                self.child = None;
-                self.status_message = Some(format!("服务器已退出 ({status})"));
-            }
-        }
-    }
-}
-
 /// 共享 blocking 客户端（reqwest blocking 每个实例内建 runtime 线程，必须复用）。
 pub(crate) fn http_client() -> &'static reqwest::blocking::Client {
     static CLIENT: std::sync::OnceLock<reqwest::blocking::Client> = std::sync::OnceLock::new();
@@ -4812,16 +4589,6 @@ pub(crate) fn config_base_dir() -> std::path::PathBuf {
         .parent()
         .unwrap_or(&user_data_dir)
         .to_path_buf()
-}
-
-#[cfg(feature = "clipboard-page")]
-fn sync_config_path() -> std::path::PathBuf {
-    config_base_dir().join("xime-sync.toml")
-}
-
-#[cfg(feature = "clipboard-page")]
-fn sync_data_dir() -> std::path::PathBuf {
-    config_base_dir().join("sync-data")
 }
 
 // ---- 剪贴板同步插件（clipboard-page + 与 IME 共享配置） ----------------------
@@ -6757,15 +6524,6 @@ impl SyncPluginUiState {
     }
 }
 
-/// 生成随机认证密码（16 字节随机 → URL 安全 base64）。
-#[cfg(feature = "clipboard-page")]
-fn random_password() -> String {
-    let mut buf = [0u8; 16];
-    getrandom::fill(&mut buf).expect("getrandom");
-    use base64::Engine;
-    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(buf)
-}
-
 // ------------------------------------------------------------------
 // 词库导入（外部词库 → 派生 .dict.yaml + 方案 packs）
 // ------------------------------------------------------------------
@@ -7840,13 +7598,15 @@ pub struct SchemaOptionsPageState {
 ///
 /// 用具体值（不是 `Option`）表示界面上的当前选择：开关要么开要么关，没有「未设置」
 /// 这个用户可表达的状态；与生效值的差异在 [`Self::diff`] 里算。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SchemaParamsDraft {
     pub page_size: i32,
     pub spelling_hints: bool,
     pub digit_separator: bool,
     /// 逗号分隔的按键名，例如 `F4` 或 `Control+0, Shift+Control+0`。
     pub hotkeys: String,
+    /// 方案声明了的标量参数（与生效值同序、同键）。
+    pub tunables: Vec<(&'static str, xime_config::ParamValue)>,
 }
 
 /// 修饰键在界面上的一个可选项。
@@ -7882,6 +7642,7 @@ impl Default for SchemaParamsDraft {
             spelling_hints: false,
             digit_separator: false,
             hotkeys: String::new(),
+            tunables: Vec::new(),
         }
     }
 }
@@ -7894,7 +7655,16 @@ impl SchemaParamsDraft {
             spelling_hints: params.spelling_hints_enabled(),
             digit_separator: params.digit_separator_enabled(),
             hotkeys: params.hotkeys_text(),
+            tunables: params.tunables.clone(),
         }
+    }
+
+    /// 某个标量参数的草稿值。
+    pub fn tunable(&self, key: &str) -> Option<xime_config::ParamValue> {
+        self.tunables
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, v)| *v)
     }
 
     /// 与生效值的差异（只包含用户真的改过的项）。
@@ -7915,6 +7685,17 @@ impl SchemaParamsDraft {
         }
         if self.hotkeys.trim() != params.hotkeys_text() {
             patch.switcher_hotkeys = Some(split_hotkeys(&self.hotkeys));
+        }
+        // 标量参数：只写和生效值不同的项。
+        for (key, want) in &self.tunables {
+            let current = params
+                .tunables
+                .iter()
+                .find(|(k, _)| k == key)
+                .map(|(_, v)| *v);
+            if current != Some(*want) {
+                patch.tunables.push((*key, want.to_patch_text()));
+            }
         }
 
         patch
@@ -9364,6 +9145,16 @@ mod tests {
             digit_separator_commit: Some(false),
             switcher_hotkeys: vec!["F4".into()],
             modifiers: xime_config::ModifierSettings::default(),
+            tunables: vec![
+                (
+                    "translator/enable_user_dict",
+                    xime_config::ParamValue::Bool(true),
+                ),
+                (
+                    "speller/max_code_length",
+                    xime_config::ParamValue::Int(4),
+                ),
+            ],
         };
         let mut draft = SchemaParamsDraft::from_params(&params);
         assert_eq!(draft.page_size, 5);
@@ -9373,6 +9164,7 @@ mod tests {
         draft.page_size = 7;
         draft.spelling_hints = false;
         draft.hotkeys = "F4, Control+0".into();
+        draft.tunables[0].1 = xime_config::ParamValue::Bool(false);
         let patch = draft.diff(&params);
         assert_eq!(patch.page_size, Some(7));
         assert_eq!(patch.spelling_hints, Some(0));
@@ -9382,6 +9174,11 @@ mod tests {
             Some(vec!["F4".to_string(), "Control+0".to_string()])
         );
         assert!(patch.modifiers.is_empty(), "修饰键归快捷键页，不在方案参数里");
+        // 只有动过的标量参数进 patch，没动的（码长）不写。
+        assert_eq!(
+            patch.tunables,
+            vec![("translator/enable_user_dict", "false".to_string())]
+        );
     }
 
     /// 修饰键草稿：没改的不写；没配过的键按 noop 兜底。
