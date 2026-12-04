@@ -8,6 +8,7 @@ pub mod rime_deploy;
 pub mod schema_config;
 pub mod schema_manager;
 pub mod schema_manifest;
+pub mod schema_options;
 pub mod speech_config;
 pub mod style;
 pub mod user_config;
@@ -35,6 +36,10 @@ pub use schema_manifest::{
     is_protected_release_path, is_trackable_path, is_user_data_path, normalize_package_id,
     package_label, resolve_package_key, same_package_id, FileConflict, PackageEntry, Registry,
     SchemaManifest, UninstallOutcome, BUILTIN_PACKAGE_ID, LOCAL_PACKAGE_ID,
+};
+pub use schema_options::{
+    clear_switch_reset, clear_switch_resets, load_schema_options, write_switch_resets,
+    SchemaOptions, SchemaSwitch,
 };
 pub use style::ColorScheme;
 pub use style::DarkMode;

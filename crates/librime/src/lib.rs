@@ -1,4 +1,5 @@
 pub mod commit;
+pub mod config;
 pub mod context;
 pub mod error;
 pub mod key;
@@ -7,6 +8,7 @@ pub mod session;
 pub mod status;
 pub mod traits;
 
+pub use config::Config;
 pub use key::{
     get_key_modifiers, vk_to_xk, VK_BACK, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT,
     VK_NEXT, VK_OEM_1, VK_OEM_2, VK_OEM_3, VK_OEM_4, VK_OEM_5, VK_OEM_6, VK_OEM_7, VK_OEM_COMMA,

@@ -5,6 +5,7 @@ pub mod dict_import;
 pub mod hotkeys;
 pub mod input_schema;
 pub mod plugins;
+pub mod schema_options;
 pub mod store;
 
 #[cfg(feature = "backup-page")]

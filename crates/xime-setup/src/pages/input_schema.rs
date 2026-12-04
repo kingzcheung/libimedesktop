@@ -55,6 +55,7 @@ pub fn view<'a>(settings: &'a SettingsState, colors: &'a ThemeColors) -> Element
         ),
         #[cfg(any(windows, feature = "dict-page"))]
         DICT_TAB_INDEX => schema_dict_tab(settings, colors),
+        OPTIONS_TAB_INDEX => super::schema_options::view(settings, colors),
         _ => installed_tab(settings, colors),
     });
 
@@ -68,6 +69,15 @@ pub fn view<'a>(settings: &'a SettingsState, colors: &'a ThemeColors) -> Element
 /// 落到别的页上」这种静默错位。
 #[cfg(any(windows, feature = "dict-page"))]
 pub const DICT_TAB_INDEX: usize = 3;
+
+/// 「选项」tab 的下标（永远排在最后）。
+///
+/// 它必须跟着「方案词表」一起变：`tab_bar` 按位置下标高亮，条件编译掉一个 tab
+/// 之后位置会整体前移，写死 4 会让高亮错位、`app.rs` 的按 tab 派发也会串页。
+#[cfg(any(windows, feature = "dict-page"))]
+pub const OPTIONS_TAB_INDEX: usize = 4;
+#[cfg(not(any(windows, feature = "dict-page")))]
+pub const OPTIONS_TAB_INDEX: usize = 3;
 
 /// 按钮展示态：标签 + 是否可点 + 是否危险色（卸载类）。
 ///
@@ -295,9 +305,9 @@ pub fn import_dialog<'a>(
 fn schema_tab_bar<'a>(active: usize, colors: &'a ThemeColors) -> Element<'a, Message> {
     // 「方案词表」tab 仅在启用词典机制时存在（Windows 恒开；Linux 走 dict-page）。
     #[cfg(any(windows, feature = "dict-page"))]
-    let labels = ["已安装", "已下载", "已导入", "方案词表"];
+    let labels = ["已安装", "已下载", "已导入", "方案词表", "选项"];
     #[cfg(not(any(windows, feature = "dict-page")))]
-    let labels = ["已安装", "已下载", "已导入"];
+    let labels = ["已安装", "已下载", "已导入", "选项"];
     crate::components::widgets::tab_bar(&labels, active, colors, Message::SchemaTab)
 }
 

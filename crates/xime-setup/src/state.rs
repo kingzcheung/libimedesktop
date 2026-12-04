@@ -11,8 +11,9 @@ use xime_config::schema_manifest::{
 /// 供页面层判断两个 id 是否指向同一个方案包（忽略大小写/分隔符/版本尾巴）。
 pub use xime_config::schema_manifest::same_package_id as package_id_eq;
 use xime_config::{
-    deploy_all, get_data_dirs, ColorScheme, DarkMode, SchemaConfig, SchemaConfigManager, SchemaInfo,
-    SchemaManager, XimeConfig,
+    clear_switch_resets, deploy_all, get_data_dirs, load_schema_options, write_switch_resets,
+    ColorScheme, DarkMode, SchemaConfig, SchemaConfigManager, SchemaInfo, SchemaManager,
+    SchemaOptions, XimeConfig,
 };
 
 static MARKET_TASK_RESULT: OnceLock<Mutex<Option<MarketTaskResult>>> = OnceLock::new();
@@ -23,6 +24,12 @@ static MODEL_YAML_RESULT: OnceLock<Mutex<Option<Result<String, String>>>> = Once
 static PLUGIN_TASK_RESULT: OnceLock<Mutex<Option<PluginTaskResult>>> = OnceLock::new();
 static PLUGIN_YAML_RESULT: OnceLock<Mutex<Option<Result<String, String>>>> = OnceLock::new();
 static DOWNLOAD_PROGRESS: OnceLock<Mutex<Option<(String, f32)>>> = OnceLock::new();
+
+/// 「方案选项」tab 的后台读取结果：(schema_id, 读取结果)。
+///
+/// 带 schema_id 是为了丢弃过期结果——用户可能在读完之前就换了方案。
+static SCHEMA_OPTIONS_RESULT: OnceLock<Mutex<Option<(String, Result<SchemaOptions, String>)>>> =
+    OnceLock::new();
 
 /// 本地方案导入的后台准备结果（复制/下载完成后的包 id）。
 static SCHEMA_IMPORT_RESULT: OnceLock<Mutex<Option<Result<String, String>>>> = OnceLock::new();
@@ -72,6 +79,10 @@ fn market_yaml_result() -> &'static Mutex<Option<Result<String, String>>> {
 
 fn deploy_result() -> &'static Mutex<Option<Result<String, String>>> {
     DEPLOY_RESULT.get_or_init(|| Mutex::new(None))
+}
+
+fn schema_options_result() -> &'static Mutex<Option<(String, Result<SchemaOptions, String>)>> {
+    SCHEMA_OPTIONS_RESULT.get_or_init(|| Mutex::new(None))
 }
 
 fn model_task_result() -> &'static Mutex<Option<ModelTaskResult>> {
@@ -752,6 +763,14 @@ pub enum Message {
     SelectSchema(usize),
     /// 部署方案（输入方案页 / 快捷键页 / 方案市场）。
     DeploySchemas,
+    /// 输入方案页「选项」tab：重新读取当前方案的开关（按已部署配置）。
+    SchemaOptionsReload,
+    /// 输入方案页「选项」tab：把某个开关拨到指定值（下标，值）。
+    SchemaOptionSet(usize, i32),
+    /// 输入方案页「选项」tab：应用改动（写 `<方案>.custom.yaml` + 部署）。
+    SchemaOptionsApply,
+    /// 输入方案页「选项」tab：恢复方案自带的默认开关值。
+    SchemaOptionsReset,
     /// 安装方案（已下载包 / 方案市场）。
     InstallSchema(String),
     /// 卸载方案。
@@ -1652,7 +1671,209 @@ impl SettingsState {
             // 部署跑完，「已生效 / 待部署」徽章要跟着变（table.bin 刚生成）。
             let schemes = self.scheme_options();
             self.dict_import.refresh(&schemes);
+            // 产物重建了：「选项」tab 必须按新产物重读（也当作写入校验）。
+            self.invalidate_schema_options();
+            self.schema_options_ensure();
         }
+    }
+
+    // ---- 方案选项（输入方案页「选项」tab） ----
+
+    fn selected_schema_id(&self) -> Option<String> {
+        self.input_schema
+            .available_schemas
+            .get(self.input_schema.selected_schema)
+            .map(|info| info.schema_id.clone())
+    }
+
+    /// 进「选项」tab / 换方案时调用：需要时起后台读取。
+    ///
+    /// 同一方案且已读过就不重读（读取要打开 librime 配置，虽快但没必要每次渲染
+    /// 都做）；换方案则清空重读，在途的旧结果由 `poll_schema_options` 按 id 丢弃。
+    pub fn schema_options_ensure(&mut self) {
+        let Some(schema_id) = self.selected_schema_id() else {
+            return;
+        };
+        // 部署在跑时先不读：build 目录正被重写，读到的可能是半成品。
+        // 部署结束由 `poll_deploy` 触发的这一条补读（BackgroundPoll 每跳都会重试）。
+        if deploy_result()
+            .lock()
+            .map(|slot| slot.is_some())
+            .unwrap_or(false)
+        {
+            return;
+        }
+        let page = &self.input_schema.options;
+        if page.loading {
+            return;
+        }
+        if page.loaded && page.schema_id == schema_id {
+            return;
+        }
+        self.schema_options_reload();
+    }
+
+    /// 强制重读当前方案的开关。
+    pub fn schema_options_reload(&mut self) {
+        let Some(schema_id) = self.selected_schema_id() else {
+            return;
+        };
+        {
+            let page = &mut self.input_schema.options;
+            if page.loading {
+                return;
+            }
+            page.schema_id = schema_id.clone();
+            page.loading = true;
+            page.loaded = false;
+            page.error = None;
+            page.options = SchemaOptions::NotDeployed;
+            page.draft.clear();
+        }
+        let id = schema_id.clone();
+        std::thread::spawn(move || {
+            let result = load_schema_options(&id);
+            *schema_options_result()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = Some((id, result));
+        });
+    }
+
+    /// 回收「选项」tab 的读取结果。返回是否有更新（用于决定要不要重绘）。
+    pub fn poll_schema_options(&mut self) -> bool {
+        let taken = schema_options_result()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        let Some((schema_id, result)) = taken else {
+            return false;
+        };
+        if self.input_schema.options.schema_id != schema_id {
+            // 读完之前换了方案，丢掉过期结果。
+            return false;
+        }
+        let page = &mut self.input_schema.options;
+        page.loading = false;
+        page.loaded = true;
+        match result {
+            Ok(options) => {
+                page.draft = options
+                    .switches()
+                    .iter()
+                    .map(|switch| switch.effective_reset())
+                    .collect();
+                page.options = options;
+                page.error = None;
+            }
+            Err(error) => {
+                page.options = SchemaOptions::NotDeployed;
+                page.draft.clear();
+                page.error = Some(error);
+            }
+        }
+        true
+    }
+
+    /// 拨动某个开关（只改草稿，点「应用」才落盘）。
+    pub fn schema_option_set(&mut self, index: usize, value: i32) {
+        let page = &mut self.input_schema.options;
+        if index >= page.switches().len() {
+            return;
+        }
+        if page.draft.len() < page.switches().len() {
+            page.draft = page
+                .switches()
+                .iter()
+                .map(|switch| switch.effective_reset())
+                .collect();
+        }
+        page.draft[index] = value;
+    }
+
+    /// 应用「选项」tab 的改动：写 `<方案>.custom.yaml` 的 patch，再后台部署。
+    pub fn apply_schema_options(&mut self) {
+        let page = &self.input_schema.options;
+        if page.loading {
+            return;
+        }
+        let SchemaOptions::Ready { schema_id, .. } = &page.options else {
+            self.show_message("这个方案还没部署，先部署再调整选项".to_string());
+            return;
+        };
+        let schema_id = schema_id.clone();
+        // 只写跟「当前生效值」不同的项：没动的开关不该被写进 patch，否则方案
+        // 作者日后改了默认值，会被我们留下的旧 patch 压住。
+        let updates: Vec<(usize, i32)> = page
+            .switches()
+            .iter()
+            .enumerate()
+            .filter_map(|(index, switch)| {
+                let want = page.value_of(index);
+                (want != switch.effective_reset()).then_some((index, want))
+            })
+            .collect();
+        if updates.is_empty() {
+            self.show_message("没有改动".to_string());
+            return;
+        }
+
+        let (_, user_dir) = get_data_dirs();
+        if let Err(error) = write_switch_resets(&user_dir, &schema_id, &updates) {
+            self.show_message(format!("写入方案配置失败: {error}"));
+            return;
+        }
+        self.show_message("正在应用…".to_string());
+        self.deploy_after_options_change("方案选项已应用");
+    }
+
+    /// 恢复方案自带的默认开关值（清掉本工具写过的 patch，再部署）。
+    pub fn reset_schema_options(&mut self) {
+        let page = &self.input_schema.options;
+        if page.loading {
+            return;
+        }
+        let SchemaOptions::Ready { schema_id, .. } = &page.options else {
+            return;
+        };
+        let schema_id = schema_id.clone();
+        let (_, user_dir) = get_data_dirs();
+        match clear_switch_resets(&user_dir, &schema_id) {
+            Ok(true) => {
+                self.show_message("正在恢复默认…".to_string());
+                self.deploy_after_options_change("已恢复方案默认选项");
+            }
+            Ok(false) => self.show_message("当前就是方案默认值".to_string()),
+            Err(error) => self.show_message(format!("恢复默认失败: {error}")),
+        }
+    }
+
+    /// 后台部署（与「部署方案」按钮共用同一个槽位，避免两处并发部署）。
+    ///
+    /// 部署完成后 `poll_deploy` 会重读「选项」tab——这既是刷新，也是写入校验：
+    /// 读回来的值才是真正生效的值。
+    fn deploy_after_options_change(&mut self, ok_message: &str) -> bool {
+        match deploy_result().lock() {
+            Ok(mut slot) if slot.is_none() => {
+                *slot = Some(Ok("正在应用方案选项…".to_string()));
+            }
+            _ => {
+                self.show_message("正在部署中，请稍候再试…".to_string());
+                return false;
+            }
+        }
+        let ok_message = format!("{ok_message}；切换输入框或重启输入法后生效");
+        std::thread::spawn(move || {
+            let result = deploy_all()
+                .map(|()| ok_message)
+                .map_err(|e| format!("部署失败: {e}"));
+            *deploy_result().lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
+        });
+        true
+    }
+
+    /// 部署产物变了 → 「选项」tab 的缓存作废，下次进页重读。
+    fn invalidate_schema_options(&mut self) {
+        self.input_schema.options.loaded = false;
     }
 
     // ---- 扩展商店：方案市场 ----
@@ -1869,6 +2090,7 @@ impl SettingsState {
     /// 统一回收后台任务结果（由轮询订阅调用）。
     pub fn poll_background(&mut self) {
         self.poll_deploy();
+        self.poll_schema_options();
         self.poll_market_yaml();
         self.poll_model_yaml();
         self.poll_plugin_yaml();
@@ -1883,6 +2105,13 @@ impl SettingsState {
         self.clipboard.poll();
         #[cfg(feature = "clipboard-page")]
         self.sync_plugin.poll();
+        // 停在「选项」tab 却没数据（刚部署完 / 上次被部署挡回）→ 补读。
+        // 自愈交给 250ms 这一拍，省得页面永远停在「未部署」。
+        if self.current_page == crate::pages::input_schema_page_index().unwrap_or(usize::MAX)
+            && self.input_schema.current_tab == crate::pages::input_schema::OPTIONS_TAB_INDEX
+        {
+            self.schema_options_ensure();
+        }
         // 设备关联页：状态每 2 秒刷一次，别让界面停在一打开时的那一刻。
         #[cfg(feature = "pair-page")]
         self.pair.poll_peers();
@@ -7350,6 +7579,51 @@ impl Default for AppearanceState {
     }
 }
 
+/// 输入方案页「选项」tab 的状态。
+///
+/// 数据源是 [`xime_config::load_schema_options`]：它走 librime 读**已部署**的
+/// 方案配置，也就是 `__include` / `__patch` / `<id>.custom.yaml` 全都合并好的
+/// 生效视图。`draft` 是用户拨过、还没点「应用」的值，与 `options.switches()`
+/// 下标一一对应。
+#[derive(Clone, Default)]
+pub struct SchemaOptionsPageState {
+    /// 当前展示的方案 id（与选中方案不一致时重读）。
+    pub schema_id: String,
+    pub loaded: bool,
+    pub loading: bool,
+    pub options: SchemaOptions,
+    pub draft: Vec<i32>,
+    pub error: Option<String>,
+}
+
+impl SchemaOptionsPageState {
+    pub fn switches(&self) -> &[xime_config::SchemaSwitch] {
+        self.options.switches()
+    }
+
+    /// 某个开关在界面上显示的当前值（用户拨过的优先）。
+    ///
+    /// 下标越界时返回 0 而不是 panic：方案可能在后台重读过，草稿与开关列表
+    /// 长度一时对不上属于正常竞态，不该把设置窗口带崩。
+    pub fn value_of(&self, index: usize) -> i32 {
+        if let Some(value) = self.draft.get(index) {
+            return *value;
+        }
+        self.switches()
+            .get(index)
+            .map(|switch| switch.effective_reset())
+            .unwrap_or(0)
+    }
+
+    /// 有没有没应用的改动。全按「当前生效值」算，不落库。
+    pub fn is_dirty(&self) -> bool {
+        self.switches()
+            .iter()
+            .enumerate()
+            .any(|(index, switch)| self.value_of(index) != switch.effective_reset())
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct InputSchemaState {
     pub selected_schema: usize,
@@ -7369,6 +7643,8 @@ pub struct InputSchemaState {
     /// 没产物的方案切换时会被服务端按「未部署」拒绝（见 `RimeEngine::schema_deployed`）。
     /// 设置页据此把没产物的方案标成「未启用」。
     pub deployed_schema_ids: Vec<String>,
+    /// 「选项」tab 的状态（读已部署配置里的 `switches:`）。
+    pub options: SchemaOptionsPageState,
     /// 「方案词表」tab 的浏览状态（只读；schema_id 跟本页选中行同步）。
     #[cfg(any(windows, feature = "dict-page"))]
     pub dict: SchemaDictState,
@@ -8569,6 +8845,61 @@ fn extract_tar_gz(archive_path: &std::path::Path, dest: &std::path::Path) -> any
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 「选项」tab 的草稿逻辑：不落库也要能算清「改没改」。
+    #[test]
+    fn schema_options_dirty_tracks_draft_against_effective() {
+        let mut page = SchemaOptionsPageState {
+            schema_id: "demo".into(),
+            loaded: true,
+            options: SchemaOptions::Ready {
+                schema_id: "demo".into(),
+                schema_name: Some("演示".into()),
+                switches: vec![
+                    xime_config::SchemaSwitch {
+                        index: 0,
+                        name: "ascii_mode".into(),
+                        reset: Some(0),
+                        states: vec!["中文".into(), "英文".into()],
+                    },
+                    xime_config::SchemaSwitch {
+                        index: 1,
+                        name: "full_shape".into(),
+                        reset: None,
+                        states: vec!["半角".into(), "全角".into()],
+                    },
+                ],
+            },
+            draft: vec![0, 0],
+            loading: false,
+            error: None,
+        };
+
+        assert!(!page.is_dirty(), "刚读完不该算有改动");
+        page.draft[1] = 1;
+        assert!(page.is_dirty(), "拨了开关就该算有改动");
+        assert_eq!(page.value_of(1), 1);
+        // 拨回去 → 又不算改动（不需要为了「还原」写一次 patch）。
+        page.draft[1] = 0;
+        assert!(!page.is_dirty());
+        // 下标越界不 panic（方案在后台换了列表长度时可能发生）。
+        assert_eq!(page.value_of(99), page.switches()[0].effective_reset());
+    }
+
+    /// 没部署时不能显示成「这个方案没有开关」：`NotDeployed` 与空列表是两回事。
+    #[test]
+    fn schema_options_not_deployed_has_no_switches_and_no_dirty() {
+        let page = SchemaOptionsPageState {
+            schema_id: "demo".into(),
+            loaded: true,
+            loading: false,
+            options: SchemaOptions::NotDeployed,
+            draft: Vec::new(),
+            error: None,
+        };
+        assert!(page.switches().is_empty());
+        assert!(!page.is_dirty());
+    }
 
     /// 输入法写的快照：只认新鲜的、且节点确实在跑的那份。
     ///

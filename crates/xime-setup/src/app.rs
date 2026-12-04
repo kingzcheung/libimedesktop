@@ -173,11 +173,22 @@ pub fn update(state: &mut SettingsApp, message: Message) -> Task<Message> {
             if i == crate::pages::input_schema::DICT_TAB_INDEX {
                 state.settings.schema_dict_ensure();
             }
+            // 进「选项」tab 时读一次开关（读的是已部署配置）。
+            if i == crate::pages::input_schema::OPTIONS_TAB_INDEX {
+                state.settings.schema_options_ensure();
+            }
         }
         Message::SelectSchema(i) => {
             state.settings.input_schema.selected_schema = i;
             state.settings.input_schema.config_loaded = false;
             state.settings.load_schema_config();
+            // 换方案 → 「选项」tab 的内容跟着换（在途的旧结果按 id 丢弃）。
+            if state.settings.input_schema.current_tab
+                == crate::pages::input_schema::OPTIONS_TAB_INDEX
+            {
+                state.settings.input_schema.options.loaded = false;
+                state.settings.schema_options_ensure();
+            }
             // 停在「方案词表」tab 时换方案 → 立即为新方案读词表。
             #[cfg(any(windows, feature = "dict-page"))]
             if state.settings.input_schema.current_tab
@@ -196,6 +207,18 @@ pub fn update(state: &mut SettingsApp, message: Message) -> Task<Message> {
         }
         Message::DeploySchemas => {
             state.settings.start_deploy();
+        }
+        Message::SchemaOptionsReload => {
+            state.settings.schema_options_reload();
+        }
+        Message::SchemaOptionSet(index, value) => {
+            state.settings.schema_option_set(index, value);
+        }
+        Message::SchemaOptionsApply => {
+            state.settings.apply_schema_options();
+        }
+        Message::SchemaOptionsReset => {
+            state.settings.reset_schema_options();
         }
         Message::OpenUserDataDir => {
             let (_, user_dir) = xime_config::get_data_dirs();
