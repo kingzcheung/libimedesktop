@@ -252,6 +252,12 @@ pub fn update(state: &mut SettingsApp, message: Message) -> Task<Message> {
         Message::SchemaHotkeysChanged(text) => {
             state.settings.schema_hotkeys_edit(text);
         }
+        Message::SchemaGoodOldCapsLock(keep) => {
+            state.settings.schema_good_old_caps_lock(keep);
+        }
+        Message::SchemaModifierSet(key, action) => {
+            state.settings.schema_modifier_set(key, action);
+        }
         Message::SchemaOptionsApply => {
             state.settings.apply_schema_options();
         }

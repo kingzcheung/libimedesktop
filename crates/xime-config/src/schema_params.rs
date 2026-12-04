@@ -39,7 +39,63 @@ pub struct SchemaParams {
     pub digit_separator_commit: Option<bool>,
     /// 方案选单快捷键（`switcher/hotkeys`，全局）。
     pub switcher_hotkeys: Vec<String>,
+    /// 修饰键行为（`ascii_composer/*`，全局）。
+    pub modifiers: ModifierSettings,
 }
+
+/// 修饰键相关配置（全局 `default.yaml` 的 `ascii_composer` 段）。
+///
+/// 取值来自 librime `ascii_composer.cc`：`inline_ascii` / `commit_text` /
+/// `commit_code` / `clear` / `set_ascii_mode` / `unset_ascii_mode`，其他值一律
+/// 按 `noop` 处理。`good_old_caps_lock` 是布尔：开着时 Caps Lock 保持系统原有的
+/// 大小写行为，不拿来切中英文。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ModifierSettings {
+    pub good_old_caps_lock: Option<bool>,
+    pub caps_lock: Option<String>,
+    pub shift_l: Option<String>,
+    pub shift_r: Option<String>,
+    pub control_l: Option<String>,
+    pub control_r: Option<String>,
+}
+
+impl ModifierSettings {
+    pub fn is_empty(&self) -> bool {
+        self.good_old_caps_lock.is_none()
+            && self.caps_lock.is_none()
+            && self.shift_l.is_none()
+            && self.shift_r.is_none()
+            && self.control_l.is_none()
+            && self.control_r.is_none()
+    }
+
+    /// `(配置键, 动作)` 列表——写 patch 与清 patch 共用，保证两边键名不分叉。
+    fn slots(&self) -> [(&'static str, Option<&String>); 5] {
+        [
+            ("ascii_composer/switch_key/Caps_Lock", self.caps_lock.as_ref()),
+            ("ascii_composer/switch_key/Shift_L", self.shift_l.as_ref()),
+            ("ascii_composer/switch_key/Shift_R", self.shift_r.as_ref()),
+            (
+                "ascii_composer/switch_key/Control_L",
+                self.control_l.as_ref(),
+            ),
+            (
+                "ascii_composer/switch_key/Control_R",
+                self.control_r.as_ref(),
+            ),
+        ]
+    }
+}
+
+/// 修饰键里所有可能被写过的键名（清 patch 用）。
+pub const MODIFIER_KEYS: [&str; 6] = [
+    "ascii_composer/good_old_caps_lock",
+    "ascii_composer/switch_key/Caps_Lock",
+    "ascii_composer/switch_key/Shift_L",
+    "ascii_composer/switch_key/Shift_R",
+    "ascii_composer/switch_key/Control_L",
+    "ascii_composer/switch_key/Control_R",
+];
 
 impl SchemaParams {
     /// 拼音提示是否开启。
@@ -70,6 +126,8 @@ pub struct SchemaParamsPatch {
     pub digit_separator_commit: Option<bool>,
     /// `None` = 不改；`Some(list)` = 覆盖全局快捷键列表。
     pub switcher_hotkeys: Option<Vec<String>>,
+    /// 修饰键行为（全局 `ascii_composer/*`）。
+    pub modifiers: ModifierSettings,
 }
 
 impl SchemaParamsPatch {
@@ -78,6 +136,7 @@ impl SchemaParamsPatch {
             && self.spelling_hints.is_none()
             && self.digit_separator_commit.is_none()
             && self.switcher_hotkeys.is_none()
+            && self.modifiers.is_empty()
     }
 }
 
@@ -85,6 +144,9 @@ impl SchemaParamsPatch {
 pub fn load_schema_params(schema_id: &str) -> Result<SchemaParams, String> {
     init_rime_deployer()?;
     let schema = Config::open_schema(schema_id).map_err(|e| format!("打开方案配置失败: {e}"))?;
+    // 全局配置（`switcher` / `ascii_composer`）读不到时不能让整页失败：
+    // 快捷键、修饰键退回空值，方案级参数照常显示。
+    let global = Config::open_deployed(GLOBAL_CONFIG_STEM).ok();
 
     Ok(SchemaParams {
         page_size: schema.get_int("menu/page_size"),
@@ -92,14 +154,24 @@ pub fn load_schema_params(schema_id: &str) -> Result<SchemaParams, String> {
         digit_separator_commit: schema
             .get_string("punctuator/digit_separator_action")
             .map(|action| action == "commit"),
-        switcher_hotkeys: read_global_hotkeys(),
+        switcher_hotkeys: global
+            .as_ref()
+            .map(read_global_hotkeys)
+            .unwrap_or_default(),
+        modifiers: global
+            .map(|config| ModifierSettings {
+                good_old_caps_lock: config.get_bool("ascii_composer/good_old_caps_lock"),
+                caps_lock: config.get_string("ascii_composer/switch_key/Caps_Lock"),
+                shift_l: config.get_string("ascii_composer/switch_key/Shift_L"),
+                shift_r: config.get_string("ascii_composer/switch_key/Shift_R"),
+                control_l: config.get_string("ascii_composer/switch_key/Control_L"),
+                control_r: config.get_string("ascii_composer/switch_key/Control_R"),
+            })
+            .unwrap_or_default(),
     })
 }
 
-fn read_global_hotkeys() -> Vec<String> {
-    let Ok(config) = Config::open_deployed(GLOBAL_CONFIG_STEM) else {
-        return Vec::new();
-    };
+fn read_global_hotkeys(config: &Config) -> Vec<String> {
     let count = config.list_len("switcher/hotkeys");
     (0..count)
         .map_while(|index| config.get_string(&format!("switcher/hotkeys/@{index}")))
@@ -125,14 +197,22 @@ pub fn write_schema_params(
     }
     let mut changed = write_patch_values(user_dir, schema_id, &schema_updates)?;
 
+    let mut global_updates: Vec<(&str, String)> = Vec::new();
     if let Some(hotkeys) = &patch.switcher_hotkeys {
-        let value = flow_sequence(hotkeys);
-        changed |= write_patch_values(
-            user_dir,
-            GLOBAL_CONFIG_STEM,
-            &[("switcher/hotkeys", value)],
-        )?;
+        global_updates.push(("switcher/hotkeys", flow_sequence(hotkeys)));
     }
+    if let Some(keep) = patch.modifiers.good_old_caps_lock {
+        global_updates.push((
+            "ascii_composer/good_old_caps_lock",
+            if keep { "true" } else { "false" }.to_string(),
+        ));
+    }
+    for (key, action) in patch.modifiers.slots() {
+        if let Some(action) = action {
+            global_updates.push((key, action.clone()));
+        }
+    }
+    changed |= write_patch_values(user_dir, GLOBAL_CONFIG_STEM, &global_updates)?;
     Ok(changed)
 }
 
@@ -144,7 +224,9 @@ pub fn clear_schema_params(user_dir: &Path, schema_id: &str) -> Result<bool, Str
         "punctuator/digit_separator_action",
     ];
     let mut changed = clear_patch_values(user_dir, schema_id, &schema_keys)?;
-    changed |= clear_patch_values(user_dir, GLOBAL_CONFIG_STEM, &["switcher/hotkeys"])?;
+    let mut global_keys = MODIFIER_KEYS.to_vec();
+    global_keys.push("switcher/hotkeys");
+    changed |= clear_patch_values(user_dir, GLOBAL_CONFIG_STEM, &global_keys)?;
     Ok(changed)
 }
 
@@ -204,6 +286,7 @@ mod tests {
             spelling_hints: Some(0),
             digit_separator_commit: Some(true),
             switcher_hotkeys: Some(vec!["F4".to_string()]),
+            ..Default::default()
         };
         assert!(write_schema_params(&dir, "rime_ice", &patch).unwrap());
 
@@ -220,6 +303,49 @@ mod tests {
         assert!(clear_schema_params(&dir, "rime_ice").unwrap());
         // 删空后文件本身也要删掉（留空 patch 会挡住默认值还原）。
         assert!(!dir.join("rime_ice.custom.yaml").exists());
+        assert!(!dir.join("default.custom.yaml").exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn writes_modifier_keys_to_global_patch() {
+        let dir = std::env::temp_dir().join(format!(
+            "xime-modifiers-{}-{:?}",
+            std::process::id(),
+            std::time::SystemTime::now()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let patch = SchemaParamsPatch {
+            modifiers: ModifierSettings {
+                good_old_caps_lock: Some(false),
+                caps_lock: Some("commit_code".to_string()),
+                shift_l: Some("commit_text".to_string()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert!(write_schema_params(&dir, "rime_ice", &patch).unwrap());
+
+        let global = std::fs::read_to_string(dir.join("default.custom.yaml")).unwrap();
+        // 布尔要写成 YAML 的 true/false，不能被引号包成字符串。
+        assert!(
+            global.contains("ascii_composer/good_old_caps_lock: false"),
+            "{global}"
+        );
+        assert!(
+            global.contains("ascii_composer/switch_key/Caps_Lock: commit_code"),
+            "{global}"
+        );
+        assert!(
+            global.contains("ascii_composer/switch_key/Shift_L: commit_text"),
+            "{global}"
+        );
+        // 没设置的键不能出现（否则会把方案/全局的默认值压住）。
+        assert!(!global.contains("Control_L"), "{global}");
+
+        assert!(clear_schema_params(&dir, "rime_ice").unwrap());
         assert!(!dir.join("default.custom.yaml").exists());
 
         let _ = std::fs::remove_dir_all(&dir);

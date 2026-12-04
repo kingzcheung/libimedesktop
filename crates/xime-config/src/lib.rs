@@ -43,7 +43,8 @@ pub use schema_options::{
     SchemaOptions, SchemaSwitch,
 };
 pub use schema_params::{
-    clear_schema_params, load_schema_params, write_schema_params, SchemaParams, SchemaParamsPatch,
+    clear_schema_params, load_schema_params, write_schema_params, ModifierSettings, SchemaParams,
+    SchemaParamsPatch, MODIFIER_KEYS,
 };
 pub use style::ColorScheme;
 pub use style::DarkMode;

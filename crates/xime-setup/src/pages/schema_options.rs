@@ -13,7 +13,7 @@ use crate::components::widgets::{
     badge, button_disabled, button_primary, card_style, number_input, pick_list_menu_style,
     pick_list_style, semibold, switch, tab_bar, text_button, text_input_style,
 };
-use crate::state::{Message, SchemaOptionsPageState, SettingsState};
+use crate::state::{Message, ModifierKey, SchemaOptionsPageState, SettingsState, MODIFIER_ACTIONS};
 use crate::theme::ThemeColors;
 use iced::widget::{column, container, pick_list, row, text, text_input, Space};
 use iced::{Alignment, Element, Length};
@@ -286,10 +286,119 @@ fn params_card<'a>(page: &'a SchemaOptionsPageState, colors: &ThemeColors) -> El
             .font(semibold())
             .color(colors.foreground),
         card,
+        Space::new().height(Length::Fixed(12.0)),
+        text("修饰键")
+            .size(13)
+            .font(semibold())
+            .color(colors.foreground),
+        modifiers_card(page, &colors),
     ]
     .spacing(6)
     .width(Length::Fill)
     .into()
+}
+
+/// 「修饰键」卡片：Caps Lock / Shift / Control 各自按下去干什么（全局配置）。
+///
+/// 这些是 `ascii_composer` 组件的设置，写在 `default.custom.yaml` 里——它们不属于
+/// 任何一个方案。取值见 [`crate::state::MODIFIER_ACTIONS`]。
+fn modifiers_card<'a>(
+    page: &'a SchemaOptionsPageState,
+    colors: &ThemeColors,
+) -> Element<'a, Message> {
+    let colors = *colors;
+    let draft = &page.param_draft;
+    let patch = draft.diff(&page.params);
+
+    let mut list = column![].spacing(0).width(Length::Fill);
+
+    let caps_control: Element<'a, Message> = row![
+        text(if draft.good_old_caps_lock { "保持原样" } else { "用来切中英文" })
+            .size(12)
+            .color(colors.foreground_muted),
+        switch(
+            draft.good_old_caps_lock,
+            &colors,
+            Message::SchemaGoodOldCapsLock
+        ),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center)
+    .into();
+    list = list.push(param_row(
+        "Caps Lock 保持系统行为",
+        "ascii_composer/good_old_caps_lock · 打开时不拿 Caps Lock 切中英文",
+        caps_control,
+        patch.modifiers.good_old_caps_lock.is_some(),
+        &colors,
+    ));
+
+    for (key, title, hint) in [
+        (ModifierKey::CapsLock, "Caps Lock 按下时", "ascii_composer/switch_key/Caps_Lock"),
+        (ModifierKey::ShiftL, "左 Shift 按下时", "ascii_composer/switch_key/Shift_L"),
+        (ModifierKey::ShiftR, "右 Shift 按下时", "ascii_composer/switch_key/Shift_R"),
+        (ModifierKey::ControlL, "左 Control 按下时", "ascii_composer/switch_key/Control_L"),
+        (ModifierKey::ControlR, "右 Control 按下时", "ascii_composer/switch_key/Control_R"),
+    ] {
+        let changed = match key {
+            ModifierKey::CapsLock => patch.modifiers.caps_lock.is_some(),
+            ModifierKey::ShiftL => patch.modifiers.shift_l.is_some(),
+            ModifierKey::ShiftR => patch.modifiers.shift_r.is_some(),
+            ModifierKey::ControlL => patch.modifiers.control_l.is_some(),
+            ModifierKey::ControlR => patch.modifiers.control_r.is_some(),
+        };
+        list = list.push(param_row(
+            title,
+            hint,
+            modifier_picker(key, draft.modifier_action(key), &colors),
+            changed,
+            &colors,
+        ));
+    }
+
+    container(list)
+        .width(Length::Fill)
+        .style(move |_| card_style(&colors))
+        .into()
+}
+
+/// 修饰键动作下拉：显示中文名，回传 rime 认的英文值。
+fn modifier_picker<'a>(
+    key: ModifierKey,
+    current: &str,
+    colors: &ThemeColors,
+) -> Element<'a, Message> {
+    let colors = *colors;
+    let choices: Vec<ModifierChoice> = MODIFIER_ACTIONS
+        .iter()
+        .map(|(value, label)| ModifierChoice {
+            value: *value,
+            label: *label,
+        })
+        .collect();
+    let selected = choices.iter().find(|c| c.value == current).cloned();
+    pick_list(choices, selected, move |choice: ModifierChoice| {
+        Message::SchemaModifierSet(key, choice.value.to_string())
+    })
+    .text_size(12)
+    .padding([4, 8])
+    .width(Length::Fixed(170.0))
+    .style(move |_theme, status| pick_list_style(&colors, status))
+    .menu_style(pick_list_menu_style(&colors))
+    .into()
+}
+
+/// 修饰键下拉项：值和显示名分开（rime 认的是 `commit_code` 这种英文值）。
+#[derive(Clone, PartialEq, Eq)]
+struct ModifierChoice {
+    value: &'static str,
+    label: &'static str,
+}
+
+impl std::fmt::Display for ModifierChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.label)
+    }
 }
 
 /// 每页候选数的加减控件（1–10）。

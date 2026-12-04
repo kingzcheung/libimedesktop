@@ -785,6 +785,10 @@ pub enum Message {
     SchemaParamDigitSeparator(bool),
     /// 输入方案页「选项」tab：方案选单快捷键输入框。
     SchemaHotkeysChanged(String),
+    /// 输入方案页「选项」tab：Caps Lock 是否保留系统原有大小写行为。
+    SchemaGoodOldCapsLock(bool),
+    /// 输入方案页「选项」tab：某个修饰键的切换动作。
+    SchemaModifierSet(ModifierKey, String),
     /// 输入方案页「选项」tab：应用改动（写 `<方案>.custom.yaml` + 部署）。
     SchemaOptionsApply,
     /// 输入方案页「选项」tab：恢复方案自带的默认开关值。
@@ -1841,6 +1845,23 @@ impl SettingsState {
     /// 参数区：方案选单快捷键原文（只改草稿，应用时才按逗号拆成列表）。
     pub fn schema_hotkeys_edit(&mut self, text: String) {
         self.input_schema.options.param_draft.hotkeys = text;
+    }
+
+    /// 参数区：Caps Lock 是否保留系统原有的大小写行为（只改草稿）。
+    pub fn schema_good_old_caps_lock(&mut self, keep: bool) {
+        self.input_schema.options.param_draft.good_old_caps_lock = keep;
+    }
+
+    /// 参数区：某个修饰键的切换动作（只改草稿）。
+    pub fn schema_modifier_set(&mut self, key: ModifierKey, action: String) {
+        let draft = &mut self.input_schema.options.param_draft;
+        match key {
+            ModifierKey::CapsLock => draft.caps_lock = action,
+            ModifierKey::ShiftL => draft.shift_l = action,
+            ModifierKey::ShiftR => draft.shift_r = action,
+            ModifierKey::ControlL => draft.control_l = action,
+            ModifierKey::ControlR => draft.control_r = action,
+        }
     }
 
     /// 应用「选项」tab 的改动：写 `<方案>.custom.yaml` 的 patch，再后台部署。
@@ -7717,7 +7738,36 @@ pub struct SchemaParamsDraft {
     pub digit_separator: bool,
     /// 逗号分隔的按键名，例如 `F4` 或 `Control+0, Shift+Control+0`。
     pub hotkeys: String,
+    /// Caps Lock 是否保持系统原有的大小写行为（`ascii_composer/good_old_caps_lock`）。
+    pub good_old_caps_lock: bool,
+    /// 五个修饰键的动作原文（`noop` / `commit_code` / …）。
+    pub caps_lock: String,
+    pub shift_l: String,
+    pub shift_r: String,
+    pub control_l: String,
+    pub control_r: String,
 }
+
+/// 修饰键在界面上的一个可选项。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModifierKey {
+    CapsLock,
+    ShiftL,
+    ShiftR,
+    ControlL,
+    ControlR,
+}
+
+/// librime `ascii_composer.cc` 支持的切换动作（其余值一律按 `noop` 处理）。
+pub const MODIFIER_ACTIONS: [(&str, &str); 7] = [
+    ("noop", "无操作"),
+    ("inline_ascii", "临时英文"),
+    ("commit_code", "上屏编码并切英文"),
+    ("commit_text", "上屏候选并切英文"),
+    ("clear", "清空输入"),
+    ("set_ascii_mode", "切到英文"),
+    ("unset_ascii_mode", "切到中文"),
+];
 
 /// `menu/page_size` 没配时的兜底值（librime 的默认就是 5）。
 pub const DEFAULT_PAGE_SIZE: i32 = 5;
@@ -7731,6 +7781,12 @@ impl Default for SchemaParamsDraft {
             spelling_hints: false,
             digit_separator: false,
             hotkeys: String::new(),
+            good_old_caps_lock: true,
+            caps_lock: "noop".to_string(),
+            shift_l: "noop".to_string(),
+            shift_r: "noop".to_string(),
+            control_l: "noop".to_string(),
+            control_r: "noop".to_string(),
         }
     }
 }
@@ -7738,11 +7794,29 @@ impl Default for SchemaParamsDraft {
 impl SchemaParamsDraft {
     /// 从生效值生成草稿。
     pub fn from_params(params: &SchemaParams) -> Self {
+        let modifiers = &params.modifiers;
         Self {
             page_size: params.page_size.unwrap_or(DEFAULT_PAGE_SIZE),
             spelling_hints: params.spelling_hints_enabled(),
             digit_separator: params.digit_separator_enabled(),
             hotkeys: params.hotkeys_text(),
+            good_old_caps_lock: modifiers.good_old_caps_lock.unwrap_or(true),
+            caps_lock: modifier_or_default(modifiers.caps_lock.as_deref()),
+            shift_l: modifier_or_default(modifiers.shift_l.as_deref()),
+            shift_r: modifier_or_default(modifiers.shift_r.as_deref()),
+            control_l: modifier_or_default(modifiers.control_l.as_deref()),
+            control_r: modifier_or_default(modifiers.control_r.as_deref()),
+        }
+    }
+
+    /// 某个修饰键的草稿动作。
+    pub fn modifier_action(&self, key: ModifierKey) -> &str {
+        match key {
+            ModifierKey::CapsLock => &self.caps_lock,
+            ModifierKey::ShiftL => &self.shift_l,
+            ModifierKey::ShiftR => &self.shift_r,
+            ModifierKey::ControlL => &self.control_l,
+            ModifierKey::ControlR => &self.control_r,
         }
     }
 
@@ -7765,8 +7839,48 @@ impl SchemaParamsDraft {
         if self.hotkeys.trim() != params.hotkeys_text() {
             patch.switcher_hotkeys = Some(split_hotkeys(&self.hotkeys));
         }
+
+        let modifiers = &params.modifiers;
+        let mut modifier_patch = xime_config::ModifierSettings::default();
+        if self.good_old_caps_lock != modifiers.good_old_caps_lock.unwrap_or(true) {
+            modifier_patch.good_old_caps_lock = Some(self.good_old_caps_lock);
+        }
+        let slots: [(ModifierKey, &str, Option<&str>); 5] = [
+            (ModifierKey::CapsLock, &self.caps_lock, modifiers.caps_lock.as_deref()),
+            (ModifierKey::ShiftL, &self.shift_l, modifiers.shift_l.as_deref()),
+            (ModifierKey::ShiftR, &self.shift_r, modifiers.shift_r.as_deref()),
+            (
+                ModifierKey::ControlL,
+                &self.control_l,
+                modifiers.control_l.as_deref(),
+            ),
+            (
+                ModifierKey::ControlR,
+                &self.control_r,
+                modifiers.control_r.as_deref(),
+            ),
+        ];
+        for (key, want, current) in slots {
+            // 方案没写这个键时按 `noop` 算（librime 的默认）。
+            if want != modifier_or_default(current) {
+                let value = want.to_string();
+                match key {
+                    ModifierKey::CapsLock => modifier_patch.caps_lock = Some(value),
+                    ModifierKey::ShiftL => modifier_patch.shift_l = Some(value),
+                    ModifierKey::ShiftR => modifier_patch.shift_r = Some(value),
+                    ModifierKey::ControlL => modifier_patch.control_l = Some(value),
+                    ModifierKey::ControlR => modifier_patch.control_r = Some(value),
+                }
+            }
+        }
+        patch.modifiers = modifier_patch;
         patch
     }
+}
+
+/// 修饰键动作的兜底值：没配时 librime 按 `noop` 处理。
+fn modifier_or_default(action: Option<&str>) -> String {
+    action.unwrap_or("noop").to_string()
 }
 
 /// 把用户输入的一行按键拆成列表（支持中英文逗号/顿号，去空）。
@@ -9090,15 +9204,25 @@ mod tests {
             spelling_hints: Some(8),
             digit_separator_commit: Some(false),
             switcher_hotkeys: vec!["F4".into()],
+            modifiers: xime_config::ModifierSettings {
+                good_old_caps_lock: Some(true),
+                caps_lock: Some("commit_code".into()),
+                shift_l: Some("commit_text".into()),
+                ..Default::default()
+            },
         };
         let mut draft = SchemaParamsDraft::from_params(&params);
         assert_eq!(draft.page_size, 5);
         assert!(draft.spelling_hints);
+        assert_eq!(draft.modifier_action(ModifierKey::CapsLock), "commit_code");
+        // 没配的修饰键按 noop 显示，且不算「改过」。
+        assert_eq!(draft.modifier_action(ModifierKey::ControlL), "noop");
         assert!(draft.diff(&params).is_empty(), "刚读出来不该算有改动");
 
         draft.page_size = 7;
         draft.spelling_hints = false;
         draft.hotkeys = "F4, Control+0".into();
+        draft.shift_r = "inline_ascii".into();
         let patch = draft.diff(&params);
         assert_eq!(patch.page_size, Some(7));
         assert_eq!(patch.spelling_hints, Some(0));
@@ -9107,6 +9231,8 @@ mod tests {
             patch.switcher_hotkeys,
             Some(vec!["F4".to_string(), "Control+0".to_string()])
         );
+        assert_eq!(patch.modifiers.shift_r.as_deref(), Some("inline_ascii"));
+        assert_eq!(patch.modifiers.caps_lock, None, "没碰的修饰键不写");
     }
 
     /// 没部署时不能显示成「这个方案没有开关」：`NotDeployed` 与空列表是两回事。

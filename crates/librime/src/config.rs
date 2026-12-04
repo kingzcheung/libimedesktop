@@ -105,6 +105,26 @@ impl Config {
         Some(value)
     }
 
+    /// 读布尔值。键不存在或不是布尔时返回 `None`。
+    ///
+    /// 注意 YAML 里的 `true/false` 在 libyaml 里是**布尔**节点，用 `get_string`
+    /// 读会失败（`config_get_cstring` 只接受标量字符串），所以 `switch_key` 这类
+    /// 混合类型配置必须按类型分别读。
+    pub fn get_bool(&self, key: &str) -> Option<bool> {
+        let api = get_api();
+        if api.is_null() {
+            return None;
+        }
+        let f = unsafe { (*api).config_get_bool }?;
+        let key_c = CString::new(key).ok()?;
+        let mut cfg = self.handle();
+        let mut value: librime_sys2::Bool = 0;
+        if unsafe { f(&mut cfg, key_c.as_ptr(), &mut value) } == 0 {
+            return None;
+        }
+        Some(value != 0)
+    }
+
     /// 列表长度。键不存在或不是列表时返回 0。
     pub fn list_len(&self, key: &str) -> usize {
         let api = get_api();
