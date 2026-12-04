@@ -149,6 +149,61 @@ pub fn custom_path_at(user_dir: &Path, schema_id: &str) -> PathBuf {
     user_dir.join(format!("{schema_id}.custom.yaml"))
 }
 
+/// 往 `<stem>.custom.yaml` 的 `patch:` 块里写一批扁平键，其余字节原样保留。
+///
+/// 键用 rime patch 的斜杠路径写法（`menu/page_size`、`translator/spelling_hints`），
+/// 一个键一个标量值。同一套文本外科也服务于「选项」页之外的参数，所以函数签名按
+/// 「文件 stem + 键值对」来，不绑定 switches。
+///
+/// 返回是否真的改了文件（内容没变就不写，免得白白触发一次部署）。
+pub fn write_patch_values(
+    user_dir: &Path,
+    stem: &str,
+    updates: &[(&str, String)],
+) -> Result<bool, String> {
+    if updates.is_empty() {
+        return Ok(false);
+    }
+    let path = user_dir.join(format!("{stem}.custom.yaml"));
+    let original = std::fs::read_to_string(&path).unwrap_or_default();
+    let mut text = normalize_patch(&original)?;
+    for (key, value) in updates {
+        text = set_patch_scalar(&text, key, value);
+    }
+    if text == original {
+        return Ok(false);
+    }
+    crate::atomic_write(&path, text.as_bytes()).map_err(|e| format!("写入配置失败: {e}"))?;
+    ensure_newer_than_last_build(user_dir, &path);
+    Ok(true)
+}
+
+/// 删掉 `patch:` 块里的一批键。
+///
+/// 删空后必须把文件一起删掉：留一个空的 `patch:` 时 librime 的部署**不会**把值
+/// 还原成方案默认（见 `clear_switch_resets` 里的实测说明），文件不存在才走
+/// 「没有 patch」这条路径。
+pub fn clear_patch_values(user_dir: &Path, stem: &str, keys: &[&str]) -> Result<bool, String> {
+    let path = user_dir.join(format!("{stem}.custom.yaml"));
+    let Ok(original) = std::fs::read_to_string(&path) else {
+        return Ok(false);
+    };
+    let mut text = normalize_patch(&original)?;
+    for key in keys {
+        text = remove_patch_scalar(&text, key);
+    }
+    if text == original {
+        return Ok(false);
+    }
+    if nothing_left(&text) {
+        std::fs::remove_file(&path).map_err(|e| format!("删除配置失败: {e}"))?;
+        return Ok(true);
+    }
+    crate::atomic_write(&path, text.as_bytes()).map_err(|e| format!("写入配置失败: {e}"))?;
+    ensure_newer_than_last_build(user_dir, &path);
+    Ok(true)
+}
+
 /// 把 `path` 的 mtime 顶到「上次构建时间」之后，保证下一次部署一定会重编。
 ///
 /// librime 判断要不要重新部署用的是**秒级** mtime 比较
@@ -199,22 +254,15 @@ pub fn write_switch_resets(
     if updates.is_empty() {
         return Ok(false);
     }
-    let path = custom_path_at(user_dir, schema_id);
-    let original = std::fs::read_to_string(&path).unwrap_or_default();
-    let mut text = normalize_patch(&original)?;
-    for (index, reset) in updates {
-        text = set_patch_scalar(
-            &text,
-            &format!("switches/@{index}/reset"),
-            &reset.to_string(),
-        );
-    }
-    if text == original {
-        return Ok(false);
-    }
-    crate::atomic_write(&path, text.as_bytes()).map_err(|e| format!("写入配置失败: {e}"))?;
-    ensure_newer_than_last_build(user_dir, &path);
-    Ok(true)
+    let pairs: Vec<(String, String)> = updates
+        .iter()
+        .map(|(index, reset)| (format!("switches/@{index}/reset"), reset.to_string()))
+        .collect();
+    let refs: Vec<(&str, String)> = pairs
+        .iter()
+        .map(|(key, value)| (key.as_str(), value.clone()))
+        .collect();
+    write_patch_values(user_dir, schema_id, &refs)
 }
 
 /// 删掉某一个开关的 patch（= 这个开关恢复方案自带的默认值）。

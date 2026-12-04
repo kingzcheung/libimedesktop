@@ -240,6 +240,18 @@ pub fn update(state: &mut SettingsApp, message: Message) -> Task<Message> {
         Message::SchemaOptionSet(index, value) => {
             state.settings.schema_option_set(index, value);
         }
+        Message::SchemaParamPageSize(value) => {
+            state.settings.schema_param_page_size(value);
+        }
+        Message::SchemaParamSpellingHints(on) => {
+            state.settings.schema_param_spelling_hints(on);
+        }
+        Message::SchemaParamDigitSeparator(on) => {
+            state.settings.schema_param_digit_separator(on);
+        }
+        Message::SchemaHotkeysChanged(text) => {
+            state.settings.schema_hotkeys_edit(text);
+        }
         Message::SchemaOptionsApply => {
             state.settings.apply_schema_options();
         }

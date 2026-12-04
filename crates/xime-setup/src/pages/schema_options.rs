@@ -10,12 +10,12 @@
 //! - 应用后要部署才生效，部署由 `SettingsState::apply_schema_options` 落到后台。
 
 use crate::components::widgets::{
-    badge, button_disabled, button_primary, card_style, pick_list_menu_style, pick_list_style,
-    semibold, switch, tab_bar, text_button,
+    badge, button_disabled, button_primary, card_style, number_input, pick_list_menu_style,
+    pick_list_style, semibold, switch, tab_bar, text_button, text_input_style,
 };
 use crate::state::{Message, SchemaOptionsPageState, SettingsState};
 use crate::theme::ThemeColors;
-use iced::widget::{column, container, pick_list, row, text, Space};
+use iced::widget::{column, container, pick_list, row, text, text_input, Space};
 use iced::{Alignment, Element, Length};
 use xime_config::SchemaOptions;
 
@@ -95,24 +95,28 @@ pub fn view<'a>(settings: &'a SettingsState, colors: &'a ThemeColors) -> Element
         }
         SchemaOptions::Ready { switches, .. } => {
             if switches.is_empty() {
+                // 参数区照样要显示：方案可以不声明开关，但每页候选数这些总是有的。
                 content = content.push(hint_card(
-                    "这个方案没有声明任何开关（switches）。",
+                    "这个方案没有声明任何开关（switches），只有下面这些参数。",
                     false,
                     &colors,
                 ));
-                return content.into();
+            } else {
+                let mut list = column![].spacing(0).width(Length::Fill);
+                for (index, switch_def) in switches.iter().enumerate() {
+                    let value = page.value_of(index);
+                    let changed = value != switch_def.effective_reset();
+                    list = list
+                        .push(switch_row(page, switch_def, index, value, changed, &colors));
+                }
+                content = content.push(
+                    container(list)
+                        .width(Length::Fill)
+                        .style(move |_| card_style(&colors)),
+                );
             }
-            let mut list = column![].spacing(0).width(Length::Fill);
-            for (index, switch_def) in switches.iter().enumerate() {
-                let value = page.value_of(index);
-                let changed = value != switch_def.effective_reset();
-                list = list.push(switch_row(page, switch_def, index, value, changed, &colors));
-            }
-            content = content.push(
-                container(list)
-                    .width(Length::Fill)
-                    .style(move |_| card_style(&colors)),
-            );
+
+            content = content.push(params_card(page, &colors));
 
             let dirty = page.is_dirty();
             let mut footer = row![]
@@ -200,6 +204,134 @@ fn scheme_picker<'a>(settings: &'a SettingsState, colors: &ThemeColors) -> Eleme
     .width(Length::Shrink)
     .style(move |_theme, status| pick_list_style(&colors, status))
     .menu_style(pick_list_menu_style(&colors))
+    .into()
+}
+
+/// 「方案参数」卡片：开关之外的几个常用值。
+///
+/// 与开关的区别在于**写到哪里**：前三个是方案级（`<方案>.custom.yaml`），
+/// 「方案选单快捷键」属于全局 `switcher` 组件，只能写 `default.custom.yaml`。
+/// 两者都是「点应用才写、写完整份部署一次」。
+fn params_card<'a>(page: &'a SchemaOptionsPageState, colors: &ThemeColors) -> Element<'a, Message> {
+    let colors = *colors;
+    let draft = &page.param_draft;
+    // 有没有改过——只用来给改过的行染个色，实际写入由 `apply` 重新算。
+    let patch = draft.diff(&page.params);
+
+    let mut list = column![].spacing(0).width(Length::Fill);
+
+    list = list.push(param_row(
+        "每页候选数",
+        "menu/page_size · 一页给几个候选（也是候选窗口显示数量）",
+        page_size_control(draft.page_size, &colors),
+        patch.page_size.is_some(),
+        &colors,
+    ));
+
+    let hints_control: Element<'a, Message> = row![
+        text(if draft.spelling_hints { "显示" } else { "关闭" })
+            .size(12)
+            .color(colors.foreground_muted),
+        switch(draft.spelling_hints, &colors, Message::SchemaParamSpellingHints),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center)
+    .into();
+    list = list.push(param_row(
+        "候选词拼音提示",
+        "translator/spelling_hints · 候选后面标完整拼音",
+        hints_control,
+        patch.spelling_hints.is_some(),
+        &colors,
+    ));
+
+    let digit_control: Element<'a, Message> = row![
+        text(if draft.digit_separator { "直出" } else { "跟随中文标点" })
+            .size(12)
+            .color(colors.foreground_muted),
+        switch(draft.digit_separator, &colors, Message::SchemaParamDigitSeparator),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center)
+    .into();
+    list = list.push(param_row(
+        "数字后标点直出",
+        "punctuator/digit_separator_action · 例：3.14 直接出小数点",
+        digit_control,
+        patch.digit_separator_commit.is_some(),
+        &colors,
+    ));
+
+    let hotkeys_input = text_input("F4", &draft.hotkeys)
+        .size(13)
+        .padding([6, 8])
+        .width(Length::Fixed(190.0))
+        .style(move |_theme, status| text_input_style(&colors, status))
+        .on_input(Message::SchemaHotkeysChanged);
+    list = list.push(param_row(
+        "方案选单快捷键",
+        "switcher/hotkeys · 全局生效，多个用逗号分隔",
+        hotkeys_input.into(),
+        patch.switcher_hotkeys.is_some(),
+        &colors,
+    ));
+
+    let card = container(list)
+        .width(Length::Fill)
+        .style(move |_| card_style(&colors));
+
+    column![
+        text("方案参数")
+            .size(13)
+            .font(semibold())
+            .color(colors.foreground),
+        card,
+    ]
+    .spacing(6)
+    .width(Length::Fill)
+    .into()
+}
+
+/// 每页候选数的加减控件（1–10）。
+fn page_size_control<'a>(value: i32, colors: &ThemeColors) -> Element<'a, Message> {
+    number_input(value as f64, 1.0, 10.0, 1.0, colors, |v| {
+        Message::SchemaParamPageSize(v as i32)
+    })
+}
+
+/// 一行参数：左边标题 + 键名，右边控件。
+fn param_row<'a>(
+    title: &'a str,
+    hint: &'a str,
+    control: Element<'a, Message>,
+    changed: bool,
+    colors: &ThemeColors,
+) -> Element<'a, Message> {
+    let colors = *colors;
+    let title_color = if changed {
+        colors.primary
+    } else {
+        colors.foreground
+    };
+    let mut labels = column![
+        text(title).size(14).font(semibold()).color(title_color),
+        text(hint).size(11).color(colors.foreground_muted),
+    ]
+    .spacing(2);
+    if changed {
+        labels = labels.push(
+            text("未应用")
+                .size(11)
+                .color(colors.primary),
+        );
+    }
+    container(
+        row![labels, Space::new().width(Length::Fill), control]
+            .spacing(16)
+            .align_y(Alignment::Center)
+            .padding([10, 14]),
+    )
+    .width(Length::Fill)
     .into()
 }
 

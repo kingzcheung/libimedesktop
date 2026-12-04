@@ -9,6 +9,7 @@ pub mod schema_config;
 pub mod schema_manager;
 pub mod schema_manifest;
 pub mod schema_options;
+pub mod schema_params;
 pub mod speech_config;
 pub mod style;
 pub mod user_config;
@@ -40,6 +41,9 @@ pub use schema_manifest::{
 pub use schema_options::{
     clear_switch_reset, clear_switch_resets, load_schema_options, write_switch_resets,
     SchemaOptions, SchemaSwitch,
+};
+pub use schema_params::{
+    clear_schema_params, load_schema_params, write_schema_params, SchemaParams, SchemaParamsPatch,
 };
 pub use style::ColorScheme;
 pub use style::DarkMode;

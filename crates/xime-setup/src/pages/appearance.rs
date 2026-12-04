@@ -416,19 +416,9 @@ pub fn view<'a>(settings: &'a SettingsState, colors: &'a ThemeColors) -> Element
                             Message::FontSizeChanged,
                         ),
                     ),
-                    settings_item(
-                        "候选词数量",
-                        Some("候选词列表中显示的数量（1–10，第 10 个用 0 选）"),
-                        colors,
-                        number_input(
-                            appearance.candidate_count as f64,
-                            1.0,
-                            10.0,
-                            1.0,
-                            colors,
-                            |v| Message::CandidateCountChanged(v as i32),
-                        ),
-                    ),
+                    // 「候选词数量」已挪到「输入方案 → 选项」页的「每页候选数」：
+                    // 那个值同时决定 rime 的 menu/page_size 和候选窗口显示个数，
+                    // 两处各管一半会互相打脸（引擎一页给 9 个、窗口只画 5 个）。
                     settings_item(
                         "圆角大小",
                         Some("候选窗口圆角半径"),

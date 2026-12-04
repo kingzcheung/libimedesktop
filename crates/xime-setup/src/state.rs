@@ -11,9 +11,10 @@ use xime_config::schema_manifest::{
 /// 供页面层判断两个 id 是否指向同一个方案包（忽略大小写/分隔符/版本尾巴）。
 pub use xime_config::schema_manifest::same_package_id as package_id_eq;
 use xime_config::{
-    clear_switch_resets, deploy_all, get_data_dirs, load_schema_options, write_switch_resets,
-    ColorScheme, DarkMode, SchemaConfig, SchemaConfigManager, SchemaInfo, SchemaManager,
-    SchemaOptions, XimeConfig,
+    clear_schema_params, clear_switch_resets, deploy_all, get_data_dirs, load_schema_options,
+    load_schema_params, write_schema_params, write_switch_resets, ColorScheme, DarkMode,
+    SchemaConfig, SchemaConfigManager, SchemaInfo, SchemaManager, SchemaOptions, SchemaParams,
+    SchemaParamsPatch, XimeConfig,
 };
 
 static MARKET_TASK_RESULT: OnceLock<Mutex<Option<MarketTaskResult>>> = OnceLock::new();
@@ -28,8 +29,9 @@ static DOWNLOAD_PROGRESS: OnceLock<Mutex<Option<(String, f32)>>> = OnceLock::new
 /// 「方案选项」tab 的后台读取结果：(schema_id, 读取结果)。
 ///
 /// 带 schema_id 是为了丢弃过期结果——用户可能在读完之前就换了方案。
-static SCHEMA_OPTIONS_RESULT: OnceLock<Mutex<Option<(String, Result<SchemaOptions, String>)>>> =
-    OnceLock::new();
+static SCHEMA_OPTIONS_RESULT: OnceLock<
+    Mutex<Option<(String, Result<(SchemaOptions, SchemaParams), String>)>>,
+> = OnceLock::new();
 
 /// 本地方案导入的后台准备结果（复制/下载完成后的包 id）。
 static SCHEMA_IMPORT_RESULT: OnceLock<Mutex<Option<Result<String, String>>>> = OnceLock::new();
@@ -81,7 +83,8 @@ fn deploy_result() -> &'static Mutex<Option<Result<String, String>>> {
     DEPLOY_RESULT.get_or_init(|| Mutex::new(None))
 }
 
-fn schema_options_result() -> &'static Mutex<Option<(String, Result<SchemaOptions, String>)>> {
+fn schema_options_result(
+) -> &'static Mutex<Option<(String, Result<(SchemaOptions, SchemaParams), String>)>> {
     SCHEMA_OPTIONS_RESULT.get_or_init(|| Mutex::new(None))
 }
 
@@ -774,6 +777,14 @@ pub enum Message {
     SchemaOptionsReload,
     /// 输入方案页「选项」tab：把某个开关拨到指定值（下标，值）。
     SchemaOptionSet(usize, i32),
+    /// 输入方案页「选项」tab：每页候选数（`menu/page_size`）。
+    SchemaParamPageSize(i32),
+    /// 输入方案页「选项」tab：候选词拼音提示开关。
+    SchemaParamSpellingHints(bool),
+    /// 输入方案页「选项」tab：数字后标点直出开关。
+    SchemaParamDigitSeparator(bool),
+    /// 输入方案页「选项」tab：方案选单快捷键输入框。
+    SchemaHotkeysChanged(String),
     /// 输入方案页「选项」tab：应用改动（写 `<方案>.custom.yaml` + 部署）。
     SchemaOptionsApply,
     /// 输入方案页「选项」tab：恢复方案自带的默认开关值。
@@ -1743,10 +1754,14 @@ impl SettingsState {
             page.error = None;
             page.options = SchemaOptions::NotDeployed;
             page.draft.clear();
+            page.params = SchemaParams::default();
+            page.param_draft = SchemaParamsDraft::default();
         }
         let id = schema_id.clone();
         std::thread::spawn(move || {
-            let result = load_schema_options(&id);
+            // 参数读不出来不该拖累开关列表：退回默认值继续展示。
+            let result = load_schema_options(&id)
+                .map(|options| (options, load_schema_params(&id).unwrap_or_default()));
             *schema_options_result()
                 .lock()
                 .unwrap_or_else(|e| e.into_inner()) = Some((id, result));
@@ -1770,18 +1785,22 @@ impl SettingsState {
         page.loading = false;
         page.loaded = true;
         match result {
-            Ok(options) => {
+            Ok((options, params)) => {
                 page.draft = options
                     .switches()
                     .iter()
                     .map(|switch| switch.effective_reset())
                     .collect();
                 page.options = options;
+                page.param_draft = SchemaParamsDraft::from_params(&params);
+                page.params = params;
                 page.error = None;
             }
             Err(error) => {
                 page.options = SchemaOptions::NotDeployed;
                 page.draft.clear();
+                page.params = SchemaParams::default();
+                page.param_draft = SchemaParamsDraft::default();
                 page.error = Some(error);
             }
         }
@@ -1802,6 +1821,26 @@ impl SettingsState {
                 .collect();
         }
         page.draft[index] = value;
+    }
+
+    /// 参数区：每页候选数（`menu/page_size`，只改草稿）。
+    pub fn schema_param_page_size(&mut self, value: i32) {
+        self.input_schema.options.param_draft.page_size = value.clamp(1, 10);
+    }
+
+    /// 参数区：候选词拼音提示（`translator/spelling_hints`，只改草稿）。
+    pub fn schema_param_spelling_hints(&mut self, on: bool) {
+        self.input_schema.options.param_draft.spelling_hints = on;
+    }
+
+    /// 参数区：数字后标点直出（`punctuator/digit_separator_action`，只改草稿）。
+    pub fn schema_param_digit_separator(&mut self, on: bool) {
+        self.input_schema.options.param_draft.digit_separator = on;
+    }
+
+    /// 参数区：方案选单快捷键原文（只改草稿，应用时才按逗号拆成列表）。
+    pub fn schema_hotkeys_edit(&mut self, text: String) {
+        self.input_schema.options.param_draft.hotkeys = text;
     }
 
     /// 应用「选项」tab 的改动：写 `<方案>.custom.yaml` 的 patch，再后台部署。
@@ -1826,21 +1865,59 @@ impl SettingsState {
                 (want != switch.effective_reset()).then_some((index, want))
             })
             .collect();
-        if updates.is_empty() {
+        let params_patch = page.param_draft.diff(&page.params);
+        if updates.is_empty() && params_patch.is_empty() {
             self.show_message("没有改动".to_string());
             return;
         }
 
         let (_, user_dir) = get_data_dirs();
-        if let Err(error) = write_switch_resets(&user_dir, &schema_id, &updates) {
-            self.show_message(format!("写入方案配置失败: {error}"));
+        let mut changed = false;
+        if !updates.is_empty() {
+            match write_switch_resets(&user_dir, &schema_id, &updates) {
+                Ok(wrote) => changed |= wrote,
+                Err(error) => {
+                    self.show_message(format!("写入方案配置失败: {error}"));
+                    return;
+                }
+            }
+        }
+        if !params_patch.is_empty() {
+            match write_schema_params(&user_dir, &schema_id, &params_patch) {
+                Ok(wrote) => changed |= wrote,
+                Err(error) => {
+                    self.show_message(format!("写入方案参数失败: {error}"));
+                    return;
+                }
+            }
+        }
+        if !changed {
+            // 草稿和磁盘上的内容一致（例如刚应用过又点了一次）：不白跑一次部署。
+            self.show_message("没有改动".to_string());
             return;
+        }
+        // 每页候选数同时决定 rime 的 `menu/page_size` 和候选窗口显示几个
+        // （`style.candidate_count` → IME 的 `max_candidates`），必须一起写，
+        // 否则会出现「引擎一页给 9 个、窗口只画 5 个」的错位。
+        if let Some(page_size) = params_patch.page_size {
+            self.set_candidate_count(page_size);
         }
         self.show_message("正在应用…".to_string());
         self.deploy_after_options_change("方案选项已应用");
     }
 
-    /// 恢复方案自带的默认开关值（清掉本工具写过的 patch，再部署）。
+    /// 把「每页候选数」同步到候选窗口的显示数量（`style.candidate_count`）。
+    fn set_candidate_count(&mut self, count: i32) {
+        let count = count.clamp(1, 10);
+        self.appearance.candidate_count = count;
+        let mut config = XimeConfig::load();
+        config.style.candidate_count = count;
+        if let Err(error) = config.save() {
+            self.show_message(format!("写入候选数量失败: {error}"));
+        }
+    }
+
+    /// 恢复方案自带的默认值（清掉本工具写过的开关 patch 与参数 patch，再部署）。
     pub fn reset_schema_options(&mut self) {
         let page = &self.input_schema.options;
         if page.loading {
@@ -1851,13 +1928,20 @@ impl SettingsState {
         };
         let schema_id = schema_id.clone();
         let (_, user_dir) = get_data_dirs();
-        match clear_switch_resets(&user_dir, &schema_id) {
-            Ok(true) => {
-                self.show_message("正在恢复默认…".to_string());
-                self.deploy_after_options_change("已恢复方案默认选项");
+        let cleared_switches = clear_switch_resets(&user_dir, &schema_id);
+        let cleared_params = clear_schema_params(&user_dir, &schema_id);
+        let changed = match (cleared_switches, cleared_params) {
+            (Ok(switches), Ok(params)) => switches || params,
+            (Err(error), _) | (_, Err(error)) => {
+                self.show_message(format!("恢复默认失败: {error}"));
+                return;
             }
-            Ok(false) => self.show_message("当前就是方案默认值".to_string()),
-            Err(error) => self.show_message(format!("恢复默认失败: {error}")),
+        };
+        if changed {
+            self.show_message("正在恢复默认…".to_string());
+            self.deploy_after_options_change("已恢复方案默认选项");
+        } else {
+            self.show_message("当前就是方案默认值".to_string());
         }
     }
 
@@ -7614,7 +7698,84 @@ pub struct SchemaOptionsPageState {
     pub loading: bool,
     pub options: SchemaOptions,
     pub draft: Vec<i32>,
+    /// 方案参数（`menu/page_size` / `translator/spelling_hints` /
+    /// `punctuator/digit_separator_action` / `switcher/hotkeys`）的生效值。
+    pub params: SchemaParams,
+    /// 参数区的草稿（点「应用」才落盘）。
+    pub param_draft: SchemaParamsDraft,
     pub error: Option<String>,
+}
+
+/// 「选项」页参数区的草稿值。
+///
+/// 用具体值（不是 `Option`）表示界面上的当前选择：开关要么开要么关，没有「未设置」
+/// 这个用户可表达的状态；与生效值的差异在 [`Self::diff`] 里算。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SchemaParamsDraft {
+    pub page_size: i32,
+    pub spelling_hints: bool,
+    pub digit_separator: bool,
+    /// 逗号分隔的按键名，例如 `F4` 或 `Control+0, Shift+Control+0`。
+    pub hotkeys: String,
+}
+
+/// `menu/page_size` 没配时的兜底值（librime 的默认就是 5）。
+pub const DEFAULT_PAGE_SIZE: i32 = 5;
+/// 打开拼音提示时写的字符数上限（rime-ice 等方案用 8）。
+const SPELLING_HINTS_ON: i32 = 8;
+
+impl Default for SchemaParamsDraft {
+    fn default() -> Self {
+        Self {
+            page_size: DEFAULT_PAGE_SIZE,
+            spelling_hints: false,
+            digit_separator: false,
+            hotkeys: String::new(),
+        }
+    }
+}
+
+impl SchemaParamsDraft {
+    /// 从生效值生成草稿。
+    pub fn from_params(params: &SchemaParams) -> Self {
+        Self {
+            page_size: params.page_size.unwrap_or(DEFAULT_PAGE_SIZE),
+            spelling_hints: params.spelling_hints_enabled(),
+            digit_separator: params.digit_separator_enabled(),
+            hotkeys: params.hotkeys_text(),
+        }
+    }
+
+    /// 与生效值的差异（只包含用户真的改过的项）。
+    pub fn diff(&self, params: &SchemaParams) -> SchemaParamsPatch {
+        let mut patch = SchemaParamsPatch::default();
+        if self.page_size != params.page_size.unwrap_or(DEFAULT_PAGE_SIZE) {
+            patch.page_size = Some(self.page_size);
+        }
+        if self.spelling_hints != params.spelling_hints_enabled() {
+            patch.spelling_hints = Some(if self.spelling_hints {
+                SPELLING_HINTS_ON
+            } else {
+                0
+            });
+        }
+        if self.digit_separator != params.digit_separator_enabled() {
+            patch.digit_separator_commit = Some(self.digit_separator);
+        }
+        if self.hotkeys.trim() != params.hotkeys_text() {
+            patch.switcher_hotkeys = Some(split_hotkeys(&self.hotkeys));
+        }
+        patch
+    }
+}
+
+/// 把用户输入的一行按键拆成列表（支持中英文逗号/顿号，去空）。
+fn split_hotkeys(text: &str) -> Vec<String> {
+    text.split([',', '，', '、'])
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
 impl SchemaOptionsPageState {
@@ -7636,12 +7797,13 @@ impl SchemaOptionsPageState {
             .unwrap_or(0)
     }
 
-    /// 有没有没应用的改动。全按「当前生效值」算，不落库。
+    /// 有没有没应用的改动（开关与参数都算）。全按「当前生效值」算，不落库。
     pub fn is_dirty(&self) -> bool {
         self.switches()
             .iter()
             .enumerate()
             .any(|(index, switch)| self.value_of(index) != switch.effective_reset())
+            || !self.param_draft.diff(&self.params).is_empty()
     }
 }
 
@@ -8903,6 +9065,8 @@ mod tests {
                 ],
             },
             draft: vec![0, 0],
+            params: SchemaParams::default(),
+            param_draft: SchemaParamsDraft::default(),
             loading: false,
             error: None,
         };
@@ -8918,6 +9082,33 @@ mod tests {
         assert_eq!(page.value_of(99), page.switches()[0].effective_reset());
     }
 
+    /// 参数区：只有真的改过的项才进 patch（没动的不该被写死进 custom 文件）。
+    #[test]
+    fn schema_params_draft_only_writes_changed_items() {
+        let params = SchemaParams {
+            page_size: Some(5),
+            spelling_hints: Some(8),
+            digit_separator_commit: Some(false),
+            switcher_hotkeys: vec!["F4".into()],
+        };
+        let mut draft = SchemaParamsDraft::from_params(&params);
+        assert_eq!(draft.page_size, 5);
+        assert!(draft.spelling_hints);
+        assert!(draft.diff(&params).is_empty(), "刚读出来不该算有改动");
+
+        draft.page_size = 7;
+        draft.spelling_hints = false;
+        draft.hotkeys = "F4, Control+0".into();
+        let patch = draft.diff(&params);
+        assert_eq!(patch.page_size, Some(7));
+        assert_eq!(patch.spelling_hints, Some(0));
+        assert_eq!(patch.digit_separator_commit, None, "没碰的项不写");
+        assert_eq!(
+            patch.switcher_hotkeys,
+            Some(vec!["F4".to_string(), "Control+0".to_string()])
+        );
+    }
+
     /// 没部署时不能显示成「这个方案没有开关」：`NotDeployed` 与空列表是两回事。
     #[test]
     fn schema_options_not_deployed_has_no_switches_and_no_dirty() {
@@ -8927,6 +9118,8 @@ mod tests {
             loading: false,
             options: SchemaOptions::NotDeployed,
             draft: Vec::new(),
+            params: SchemaParams::default(),
+            param_draft: SchemaParamsDraft::default(),
             error: None,
         };
         assert!(page.switches().is_empty());
