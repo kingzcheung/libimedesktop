@@ -191,8 +191,8 @@ pub fn update(state: &mut SettingsApp, message: Message) -> Task<Message> {
         }
         Message::SchemaTab(i) => {
             state.settings.input_schema.current_tab = i;
-            // 进「方案词表」tab 时为当前选中方案读一次词表。
-            #[cfg(any(windows, feature = "dict-page"))]
+            // 进「方案词表」tab 时为当前选中方案读一次词表（该 tab 仅 Windows 有）。
+            #[cfg(windows)]
             if i == crate::pages::input_schema::DICT_TAB_INDEX {
                 state.settings.schema_dict_ensure();
             }
@@ -213,7 +213,7 @@ pub fn update(state: &mut SettingsApp, message: Message) -> Task<Message> {
                 state.settings.schema_options_ensure();
             }
             // 停在「方案词表」tab 时换方案 → 立即为新方案读词表。
-            #[cfg(any(windows, feature = "dict-page"))]
+            #[cfg(windows)]
             if state.settings.input_schema.current_tab
                 == crate::pages::input_schema::DICT_TAB_INDEX
             {

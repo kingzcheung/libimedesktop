@@ -46,7 +46,7 @@ pub fn view<'a>(settings: &'a SettingsState, colors: &'a ThemeColors) -> Element
             settings.market_schema.install_message.as_deref(),
             colors,
         ),
-        #[cfg(any(windows, feature = "dict-page"))]
+        #[cfg(windows)]
         DICT_TAB_INDEX => schema_dict_tab(settings, colors),
         OPTIONS_TAB_INDEX => super::schema_options::view(settings, colors),
         _ => installed_tab(settings, colors),
@@ -60,16 +60,16 @@ pub fn view<'a>(settings: &'a SettingsState, colors: &'a ThemeColors) -> Element
 /// 只在启用词典机制时存在，且排在「方案包」之后——写在这一个常量里，别处
 /// （`app.rs` 换 tab 的处理）按它判断，免得再出现「加了一个 tab、读词表的逻辑
 /// 落到别的页上」这种静默错位。
-#[cfg(any(windows, feature = "dict-page"))]
+#[cfg(windows)]
 pub const DICT_TAB_INDEX: usize = 2;
 
 /// 「选项」tab 的下标（永远排在最后）。
 ///
 /// 它必须跟着「方案词表」一起变：`tab_bar` 按位置下标高亮，条件编译掉一个 tab
 /// 之后位置会整体前移，写死 4 会让高亮错位、`app.rs` 的按 tab 派发也会串页。
-#[cfg(any(windows, feature = "dict-page"))]
+#[cfg(windows)]
 pub const OPTIONS_TAB_INDEX: usize = 3;
-#[cfg(not(any(windows, feature = "dict-page")))]
+#[cfg(not(windows))]
 pub const OPTIONS_TAB_INDEX: usize = 2;
 
 /// 按钮展示态：标签 + 是否可点 + 是否危险色（卸载类）。
@@ -296,10 +296,15 @@ pub fn import_dialog<'a>(
 
 /// 分段标签：已安装 / 方案包 / 方案词表 / 选项。
 fn schema_tab_bar<'a>(active: usize, colors: &'a ThemeColors) -> Element<'a, Message> {
-    // 「方案词表」tab 仅在启用词典机制时存在（Windows 恒开；Linux 走 dict-page）。
-    #[cfg(any(windows, feature = "dict-page"))]
+    // 「方案词表」tab 只在 Windows 上保留。
+    //
+    // 它的数据来自宿主进程（winxime-server 解析码表后经 IPC 回传）；macOS/Linux
+    // 的设置程序没有本地服务端口，这一页只能自己读码表文件——而雾凇那套的码表
+    // 有 187 万条、常驻内存 100MB 以上，为了一次只读浏览不值得。产品上决定
+    // macOS 不提供这一页。
+    #[cfg(windows)]
     let labels = ["已安装", "方案包", "方案词表", "选项"];
-    #[cfg(not(any(windows, feature = "dict-page")))]
+    #[cfg(not(windows))]
     let labels = ["已安装", "方案包", "选项"];
     crate::components::widgets::tab_bar(&labels, active, colors, Message::SchemaTab)
 }
@@ -847,7 +852,7 @@ fn scan_market_dir() -> Vec<String> {
 /// 数据由 server 解析（`winxime-server::schema_dict`），本页只做搜索/翻页；
 /// 词条来源是方案包自带的 `.dict.yaml`，改不得——要改词条用词典页的
 /// 用户词典（造词）或快捷短语（整句上屏）。
-#[cfg(any(windows, feature = "dict-page"))]
+#[cfg(windows)]
 fn schema_dict_tab<'a>(
     settings: &'a SettingsState,
     colors: &'a ThemeColors,
