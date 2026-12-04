@@ -1,0 +1,12 @@
+[package]
+name = "xime-rime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "High-level Rime engine wrapper (Windows/XimeYao 用；macOS 的 ximeyi-engine 是平行实现，见 README)"
+repository.workspace = true
+
+[dependencies]
+librime = { path = "../librime" }
+librime-sys2 = { path = "../librime-sys2" }
+tracing.workspace = true
