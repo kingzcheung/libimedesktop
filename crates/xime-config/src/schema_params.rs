@@ -159,14 +159,7 @@ pub fn load_schema_params(schema_id: &str) -> Result<SchemaParams, String> {
             .map(read_global_hotkeys)
             .unwrap_or_default(),
         modifiers: global
-            .map(|config| ModifierSettings {
-                good_old_caps_lock: config.get_bool("ascii_composer/good_old_caps_lock"),
-                caps_lock: config.get_string("ascii_composer/switch_key/Caps_Lock"),
-                shift_l: config.get_string("ascii_composer/switch_key/Shift_L"),
-                shift_r: config.get_string("ascii_composer/switch_key/Shift_R"),
-                control_l: config.get_string("ascii_composer/switch_key/Control_L"),
-                control_r: config.get_string("ascii_composer/switch_key/Control_R"),
-            })
+            .map(|config| read_modifier_settings(&config))
             .unwrap_or_default(),
     })
 }
@@ -201,19 +194,59 @@ pub fn write_schema_params(
     if let Some(hotkeys) = &patch.switcher_hotkeys {
         global_updates.push(("switcher/hotkeys", flow_sequence(hotkeys)));
     }
-    if let Some(keep) = patch.modifiers.good_old_caps_lock {
-        global_updates.push((
+    global_updates.extend(modifier_updates(&patch.modifiers));
+    changed |= write_patch_values(user_dir, GLOBAL_CONFIG_STEM, &global_updates)?;
+    Ok(changed)
+}
+
+/// 只读修饰键（快捷键页用；不碰方案级参数，因此不需要方案 id）。
+pub fn load_modifier_settings() -> Result<ModifierSettings, String> {
+    init_rime_deployer()?;
+    let config = Config::open_deployed(GLOBAL_CONFIG_STEM)
+        .map_err(|e| format!("打开全局配置失败: {e}"))?;
+    Ok(read_modifier_settings(&config))
+}
+
+/// 只写修饰键（快捷键页用）。
+pub fn write_modifier_settings(
+    user_dir: &Path,
+    patch: &ModifierSettings,
+) -> Result<bool, String> {
+    let updates = modifier_updates(patch);
+    write_patch_values(user_dir, GLOBAL_CONFIG_STEM, &updates)
+}
+
+/// 清掉修饰键的 patch（快捷键页的「恢复默认」）。
+pub fn clear_modifier_settings(user_dir: &Path) -> Result<bool, String> {
+    clear_patch_values(user_dir, GLOBAL_CONFIG_STEM, &MODIFIER_KEYS)
+}
+
+/// `ModifierSettings` → patch 键值对（None = 这一项没改，不写）。
+fn modifier_updates(patch: &ModifierSettings) -> Vec<(&'static str, String)> {
+    let mut updates: Vec<(&'static str, String)> = Vec::new();
+    if let Some(keep) = patch.good_old_caps_lock {
+        updates.push((
             "ascii_composer/good_old_caps_lock",
             if keep { "true" } else { "false" }.to_string(),
         ));
     }
-    for (key, action) in patch.modifiers.slots() {
+    for (key, action) in patch.slots() {
         if let Some(action) = action {
-            global_updates.push((key, action.clone()));
+            updates.push((key, action.clone()));
         }
     }
-    changed |= write_patch_values(user_dir, GLOBAL_CONFIG_STEM, &global_updates)?;
-    Ok(changed)
+    updates
+}
+
+fn read_modifier_settings(config: &Config) -> ModifierSettings {
+    ModifierSettings {
+        good_old_caps_lock: config.get_bool("ascii_composer/good_old_caps_lock"),
+        caps_lock: config.get_string("ascii_composer/switch_key/Caps_Lock"),
+        shift_l: config.get_string("ascii_composer/switch_key/Shift_L"),
+        shift_r: config.get_string("ascii_composer/switch_key/Shift_R"),
+        control_l: config.get_string("ascii_composer/switch_key/Control_L"),
+        control_r: config.get_string("ascii_composer/switch_key/Control_R"),
+    }
 }
 
 /// 清掉本工具写过的方案参数（= 全部回到方案/全局自带的默认值）。

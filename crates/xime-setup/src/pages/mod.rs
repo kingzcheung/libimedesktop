@@ -125,6 +125,15 @@ pub fn input_schema_page_index() -> Option<usize> {
         .position(|(_, title)| *title == "输入方案")
 }
 
+/// 「快捷键」页在侧栏里的扁平下标。
+///
+/// 与 [`input_schema_page_index`] 同理：按标题反查，不写死数字。
+pub fn hotkeys_page_index() -> Option<usize> {
+    sidebar_items()
+        .iter()
+        .position(|(_, title)| *title == "快捷键")
+}
+
 /// 「设备关联」页在侧栏里的扁平下标（没编进这个页面时 None）。
 ///
 /// 同 [`voice_page_index`]：按标题反查，不写死数字——侧栏分组顺序会变，

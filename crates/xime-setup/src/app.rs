@@ -184,6 +184,10 @@ pub fn update(state: &mut SettingsApp, message: Message) -> Task<Message> {
             if crate::pages::input_schema_page_index() == Some(i) {
                 state.settings.refresh_schemas_async();
             }
+            // 快捷键页：进页读一次修饰键（全局 `ascii_composer`）。
+            if crate::pages::hotkeys_page_index() == Some(i) {
+                state.settings.modifiers_ensure();
+            }
         }
         Message::SchemaTab(i) => {
             state.settings.input_schema.current_tab = i;
@@ -252,11 +256,17 @@ pub fn update(state: &mut SettingsApp, message: Message) -> Task<Message> {
         Message::SchemaHotkeysChanged(text) => {
             state.settings.schema_hotkeys_edit(text);
         }
-        Message::SchemaGoodOldCapsLock(keep) => {
-            state.settings.schema_good_old_caps_lock(keep);
+        Message::ModifierSet(key, action) => {
+            state.settings.modifier_set(key, action);
         }
-        Message::SchemaModifierSet(key, action) => {
-            state.settings.schema_modifier_set(key, action);
+        Message::ModifierGoodOldCapsLock(keep) => {
+            state.settings.modifier_good_old_caps_lock(keep);
+        }
+        Message::ModifiersApply => {
+            state.settings.apply_modifiers();
+        }
+        Message::ModifiersReset => {
+            state.settings.reset_modifiers();
         }
         Message::SchemaOptionsApply => {
             state.settings.apply_schema_options();
