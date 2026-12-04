@@ -10,11 +10,12 @@
 //! - 应用后要部署才生效，部署由 `SettingsState::apply_schema_options` 落到后台。
 
 use crate::components::widgets::{
-    badge, button_disabled, button_primary, card_style, semibold, switch, tab_bar, text_button,
+    badge, button_disabled, button_primary, card_style, pick_list_menu_style, pick_list_style,
+    semibold, switch, tab_bar, text_button,
 };
 use crate::state::{Message, SchemaOptionsPageState, SettingsState};
 use crate::theme::ThemeColors;
-use iced::widget::{column, container, row, text, Space};
+use iced::widget::{column, container, pick_list, row, text, Space};
 use iced::{Alignment, Element, Length};
 use xime_config::SchemaOptions;
 
@@ -37,12 +38,20 @@ pub fn view<'a>(settings: &'a SettingsState, colors: &'a ThemeColors) -> Element
         }
     };
 
+    // 标题行：**方案下拉** + 状态徽章 + 右侧动作。
+    //
+    // 下拉必须长在这一页上：选项是按方案来的，一个方案一套开关。之前这一页只是
+    // 跟着「已安装」列表的选中项走，界面上不写方案名，用户看到一张没有主人的开关
+    // 列表（比如 melt_eng 只有一个 `ascii_mode` → 只显示「ASCII-OFF」），会以为功能
+    // 坏了。选择走 `Message::SelectSchema`，与「已安装」列表共用同一个选中项，
+    // 两边不会各选各的。
     content = content.push(
         row![
             text("方案选项")
                 .size(15)
                 .font(semibold())
                 .color(colors.foreground),
+            scheme_picker(settings, &colors),
             badge(label, fg, bg),
             Space::new().width(Length::Fill),
             text_button("显示配置文件", &colors, reveal_message(page)),
@@ -52,10 +61,18 @@ pub fn view<'a>(settings: &'a SettingsState, colors: &'a ThemeColors) -> Element
         .align_y(Alignment::Center),
     );
 
+    let editing = settings
+        .input_schema
+        .available_schemas
+        .get(settings.input_schema.selected_schema)
+        .map(|info| format!("正在编辑「{}」（{}）· ", info.name, info.schema_id))
+        .unwrap_or_default();
     content = content.push(
-        text("开关由方案自己声明，名称取自方案里的 states；改动写入该方案的 custom 配置，点「应用」后部署生效。")
-            .size(12)
-            .color(colors.foreground_muted),
+        text(format!(
+            "{editing}开关由方案自己声明，名称取自方案里的 states；改动写入该方案的 custom 配置，点「应用」后部署生效。"
+        ))
+        .size(12)
+        .color(colors.foreground_muted),
     );
 
     if let Some(error) = &page.error {
@@ -133,6 +150,57 @@ fn reveal_message(page: &SchemaOptionsPageState) -> Message {
     } else {
         Message::RevealSchemaConfig(page.schema_id.clone())
     }
+}
+
+/// 下拉里的一个方案。
+///
+/// `pick_list` 要求选项实现 `ToString`；直接拿下标当下拉项会显示成数字，所以包
+/// 一层。`index` 指回 `available_schemas`，选中后发 `Message::SelectSchema`——
+/// 和「已安装」列表点一行走的是同一条路径，两个 tab 共用一个选中项。
+#[derive(Clone, PartialEq, Eq)]
+struct SchemeChoice {
+    index: usize,
+    label: String,
+}
+
+impl std::fmt::Display for SchemeChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.label)
+    }
+}
+
+/// 方案下拉：`显示名（schema_id）`。
+///
+/// 只列方案名不够——雾凇那套里有 `rime_ice` / `double_pinyin` / `t9` 等，名字都
+/// 叫「雾凇拼音」系列，带上 id 才分得清。
+fn scheme_picker<'a>(settings: &'a SettingsState, colors: &ThemeColors) -> Element<'a, Message> {
+    let choices: Vec<SchemeChoice> = settings
+        .input_schema
+        .available_schemas
+        .iter()
+        .enumerate()
+        .map(|(index, info)| SchemeChoice {
+            index,
+            label: format!("{}（{}）", info.name, info.schema_id),
+        })
+        .collect();
+    if choices.is_empty() {
+        return text("").size(12).into();
+    }
+    let colors = *colors;
+    let selected = choices
+        .get(settings.input_schema.selected_schema)
+        .cloned();
+    pick_list(choices, selected, |choice: SchemeChoice| {
+        Message::SelectSchema(choice.index)
+    })
+    .placeholder("选择方案")
+    .text_size(12)
+    .padding([4, 8])
+    .width(Length::Shrink)
+    .style(move |_theme, status| pick_list_style(&colors, status))
+    .menu_style(pick_list_menu_style(&colors))
+    .into()
 }
 
 /// 一行开关：左边是当前状态名 + 选项名，右边是控件。
