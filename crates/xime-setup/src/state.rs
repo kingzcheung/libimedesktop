@@ -1704,7 +1704,18 @@ impl SettingsState {
         let result = deploy_result().lock().unwrap().take();
         if let Some(result) = result {
             match result {
-                Ok(msg) => self.show_message(msg),
+                Ok(msg) => {
+                    // 部署只改了磁盘上的 build/ 产物；输入法进程把配置缓存在内存里
+                    // （librime 的 ConfigComponent 有进程内缓存），不重启它——切输入框
+                    // 也没用——用户看到的就是「改了选项、换了方案，打字还是老样子」。
+                    // 所以部署成功后直接把输入法进程重启掉，让新配置立刻生效。
+                    let restarted = restart_input_method();
+                    self.show_message(if restarted {
+                        format!("{msg}（已重启输入法使改动生效）")
+                    } else {
+                        format!("{msg}（重启输入法后生效）")
+                    });
+                }
                 Err(e) => self.show_message(format!("部署失败: {}", e)),
             }
             // 部署跑完，「已生效 / 待部署」徽章要跟着变（table.bin 刚生成）。
@@ -8488,6 +8499,43 @@ fn restored_default_schema_id(files: &[String]) -> Option<String> {
 /// 还原内置方案后重写启用列表：先按默认方案置顶把内置包**全部**方案写进去
 /// （只写默认那一个的话，包内其余方案没有 build 产物，切过去会被判「未部署」），
 /// 顺带清掉可能残留的陈旧启用项（如第三方包卸载后仍指向 rime_ice 的条目）。
+/// 重启输入法进程，让新部署的配置立刻生效。
+///
+/// macOS 没有给设置程序用的本地服务端口，没法通知输入法「配置变了」；而 librime
+/// 把已加载的配置缓存在进程内，切换输入框也不会重读（新会话复用同一份缓存）。
+/// 唯一可靠的办法是让进程重来一次——InputMethodKit 会在用户下次输入时按需拉起。
+///
+/// 只认**本产品**的可执行文件路径，不会误杀别的输入法；找不到进程时返回 false，
+/// 界面上退回「重启输入法后生效」的提示。
+fn restart_input_method() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        let Ok(out) = std::process::Command::new("pgrep")
+            .args(["-f", "Input Methods/XimeYi.app/Contents/MacOS/XimeYi$"])
+            .output()
+        else {
+            return false;
+        };
+        let pids = String::from_utf8_lossy(&out.stdout);
+        let mut found = false;
+        for pid in pids.split_whitespace() {
+            if std::process::Command::new("kill")
+                .arg(pid)
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false)
+            {
+                found = true;
+            }
+        }
+        found
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
+}
+
 fn apply_restored_builtin_schema_list(manifest: &SchemaManifest) -> anyhow::Result<()> {
     let registry = manifest.load_registry();
     let Some(entry) = registry.get(BUILTIN_PACKAGE_ID) else {
