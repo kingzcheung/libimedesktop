@@ -6,7 +6,17 @@ license.workspace = true
 description = "High-level Rime engine wrapper (Windows/XimeYao 用；macOS 的 ximeyi-engine 是平行实现，见 README)"
 repository.workspace = true
 
+[features]
+default = []
+# 用纯 Rust 引擎 `libxime` 顶替 C++ librime（实验性）。
+#
+# 两个后端二选一，**不混用**：开这个 feature 时整个引擎换成
+# `engine_libxime.rs`。libxime 通过它的 C ABI **运行时动态加载**（dlopen），
+# 不在编译期依赖那个仓库——否则没有 ../libxime 的克隆连 `cargo build` 都过不了。
+libxime = []
+
 [dependencies]
 librime = { path = "../librime" }
 librime-sys2 = { path = "../librime-sys2" }
 tracing.workspace = true
+serde_yaml.workspace = true
